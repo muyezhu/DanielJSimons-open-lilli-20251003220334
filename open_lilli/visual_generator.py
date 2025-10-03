@@ -432,12 +432,25 @@ class VisualGenerator:
             Path to downloaded/generated image or None if failed
         """
         try:
-            # Check if we're in strict brand mode
-            if (self.corporate_asset_library and 
-                self.visual_config.asset_library and
-                self.visual_config.asset_library.brand_guidelines_strict):
-                logger.info(f"Strict brand mode: skipping external sources for '{query}'")
-                return self._generate_placeholder_image(query, slide_index)
+            # First try corporate asset library if enabled
+            if self.corporate_asset_library:
+                logger.info(f"Searching corporate asset library for: {query}")
+                corporate_image = self.corporate_asset_library.get_brand_approved_image(
+                    query, slide_index
+                )
+                if corporate_image:
+                    logger.info(f"Found corporate asset: {corporate_image}")
+                    return corporate_image
+                
+                # Check if we're in strict brand mode
+                if (self.visual_config.asset_library and
+                    self.visual_config.asset_library.brand_guidelines_strict):
+                    logger.info(f"Strict brand mode: no corporate asset found, using brand placeholder")
+                    # Corporate library creates brand-compliant placeholder
+                    return corporate_image  # Returns None or placeholder from library
+            
+            # If not in strict mode, try external sources
+            logger.info(f"Trying external sources for: {query}")
             
             # Try to source from Unsplash (free stock photos)
             image_path = self._source_from_unsplash(query, slide_index)

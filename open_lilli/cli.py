@@ -127,6 +127,11 @@ def cli():
     is_flag=True,
     help="Enable verbose output"
 )
+@click.option(
+    "--strict-brand",
+    is_flag=True,
+    help="Enable strict brand compliance mode (disable external image sources like Unsplash)"
+)
 def generate(
     template: Path,
     input_path: Path,
@@ -142,7 +147,8 @@ def generate(
     max_iterations: int,
     assets_dir: Path,
     model: str,
-    verbose: bool
+    verbose: bool,
+    strict_brand: bool
 ):
     """Generate a PowerPoint presentation from input content."""
     
@@ -258,8 +264,29 @@ def generate(
             
             # Step 6: Generate visuals
             task = progress.add_task("🎨 Creating visuals...", total=None)
+            
+            # Create visual configuration with strict brand mode if enabled
+            from .models import VisualExcellenceConfig, AssetLibraryConfig
+            asset_config = None
+            if strict_brand:
+                asset_config = AssetLibraryConfig(
+                    brand_guidelines_strict=True,
+                    fallback_to_external=False
+                )
+                console.print("🔒 Strict brand mode enabled - only corporate assets will be used")
+            
+            visual_config = VisualExcellenceConfig(
+                enable_native_charts=True,
+                enable_process_flows=True,
+                enable_asset_library=strict_brand,
+                asset_library=asset_config
+            )
+            
             visual_generator = VisualGenerator(
-                str(assets_dir), template_parser.palette
+                str(assets_dir), 
+                template_parser.palette,
+                template_parser=template_parser,
+                visual_config=visual_config
             )
             visuals = visual_generator.generate_visuals(enhanced_slides)
             visual_summary = visual_generator.get_visual_summary(visuals)
@@ -510,6 +537,11 @@ def generate(
     is_flag=True,
     help="Enable verbose output"
 )
+@click.option(
+    "--strict-brand",
+    is_flag=True,
+    help="Enable strict brand compliance mode (disable external image sources like Unsplash)"
+)
 def regenerate(
     template: Path,
     input_pptx: Path,
@@ -523,7 +555,8 @@ def regenerate(
     no_charts: bool,
     assets_dir: Path,
     model: str,
-    verbose: bool
+    verbose: bool,
+    strict_brand: bool
 ):
     """Regenerate specific slides in an existing PowerPoint presentation."""
     
@@ -623,7 +656,30 @@ def regenerate(
             visuals = {}
             if config.include_images or config.include_charts:
                 task = progress.add_task("🎨 Generating visuals for updated slides...", total=None)
-                visual_generator = VisualGenerator(str(assets_dir), template_parser.palette)
+                
+                # Create visual configuration with strict brand mode if enabled
+                from .models import VisualExcellenceConfig, AssetLibraryConfig
+                asset_config = None
+                if strict_brand:
+                    asset_config = AssetLibraryConfig(
+                        brand_guidelines_strict=True,
+                        fallback_to_external=False
+                    )
+                    console.print("🔒 Strict brand mode enabled - only corporate assets will be used")
+                
+                visual_config = VisualExcellenceConfig(
+                    enable_native_charts=True,
+                    enable_process_flows=True,
+                    enable_asset_library=strict_brand,
+                    asset_library=asset_config
+                )
+                
+                visual_generator = VisualGenerator(
+                    str(assets_dir), 
+                    template_parser.palette,
+                    template_parser=template_parser,
+                    visual_config=visual_config
+                )
                 # Only generate visuals for the updated slides
                 updated_slide_plans = [updated_slides[i] for i in target_indices]
                 target_visuals = visual_generator.generate_visuals(updated_slide_plans)
