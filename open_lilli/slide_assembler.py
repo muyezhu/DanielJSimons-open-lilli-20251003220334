@@ -3,7 +3,7 @@
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from pptx import Presentation
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
@@ -14,6 +14,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from .models import Outline, SlidePlan, StyleValidationConfig, FontInfo, BulletInfo, FontAdjustment, NativeChartData
 from .template_parser import TemplateParser
 from .exceptions import StyleError, ValidationConfigError
+from .accessibility import AccessibilityAdvisor
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class SlideAssembler:
         self.max_title_length = 60
         self.max_bullet_length = 120
         self.validation_config = validation_config or StyleValidationConfig()
+        self.accessibility = AccessibilityAdvisor(template_parser)
         
         logger.info("SlideAssembler initialized")
         logger.debug(f"Style validation: {self.validation_config.enabled}, mode: {self.validation_config.mode}")
@@ -220,19 +222,21 @@ class SlideAssembler:
         
         # Add visuals
         if "native_chart" in slide_visuals and slide_plan.chart_data:
-            self._add_native_chart(existing_slide, slide_plan.chart_data)
+            self._add_native_chart(existing_slide, slide_plan.chart_data, slide_plan)
         elif "chart" in slide_visuals:
-            self._add_chart_image(existing_slide, slide_visuals["chart"])
-        
+            self._add_chart_image(existing_slide, slide_visuals["chart"], slide_plan)
+
         if "process_flow" in slide_visuals:
-            self._add_process_flow(existing_slide, slide_visuals["process_flow"])
-        
+            self._add_process_flow(existing_slide, slide_visuals["process_flow"], slide_plan)
+
         if "image" in slide_visuals:
-            self._add_image(existing_slide, slide_visuals["image"])
+            self._add_image(existing_slide, slide_visuals["image"], slide_plan)
         
         # Update speaker notes
         if slide_plan.speaker_notes:
             self._add_speaker_notes(existing_slide, slide_plan.speaker_notes)
+
+        self.accessibility.enforce_reading_order(existing_slide)
 
     def _clear_slide_content(self, slide) -> None:
         """
@@ -304,15 +308,15 @@ class SlideAssembler:
         
         # Add visuals
         if "native_chart" in slide_visuals and slide_plan.chart_data:
-            self._add_native_chart(slide, slide_plan.chart_data)
+            self._add_native_chart(slide, slide_plan.chart_data, slide_plan)
         elif "chart" in slide_visuals:
-            self._add_chart_image(slide, slide_visuals["chart"])
-        
+            self._add_chart_image(slide, slide_visuals["chart"], slide_plan)
+
         if "process_flow" in slide_visuals:
-            self._add_process_flow(slide, slide_visuals["process_flow"])
-        
+            self._add_process_flow(slide, slide_visuals["process_flow"], slide_plan)
+
         if "image" in slide_visuals:
-            self._add_image(slide, slide_visuals["image"])
+            self._add_image(slide, slide_visuals["image"], slide_plan)
         
         # Apply font adjustments if needed
         self._apply_font_adjustments(slide, slide_plan)
@@ -320,6 +324,9 @@ class SlideAssembler:
         # Add speaker notes
         if slide_plan.speaker_notes:
             self._add_speaker_notes(slide, slide_plan.speaker_notes)
+
+        # Ensure accessible reading order
+        self.accessibility.enforce_reading_order(slide)
 
     def _add_title(self, slide, title: str, language: str) -> None: # Add language
         """Add title to slide."""
@@ -448,126 +455,186 @@ class SlideAssembler:
         except Exception as e:
             logger.error(f"Failed to add bullet content: {e}")
 
-    def _add_chart_image(self, slide, chart_path: str) -> None:
+    def _add_chart_image(self, slide, chart_path: str, slide_plan: Optional[SlidePlan] = None) -> None:
         """Add chart image to slide."""
         try:
             chart_path = Path(chart_path)
             if not chart_path.exists():
                 logger.error(f"Chart file not found: {chart_path}")
                 return
-            
+
+            chart_metadata = getattr(slide_plan, "chart_data", None)
+
             # Try to find picture placeholder first
             picture_placeholder = None
             for placeholder in slide.placeholders:
                 if placeholder.placeholder_format.type == 18:  # PICTURE
                     picture_placeholder = placeholder
                     break
-            
+
             if picture_placeholder:
-                # Use placeholder
-                picture_placeholder.insert_picture(str(chart_path))
+                picture_shape = picture_placeholder.insert_picture(str(chart_path))
+                alt_text = self.accessibility.generate_alt_text(
+                    "chart",
+                    slide_plan,
+                    chart_path,
+                    chart_metadata
+                )
+                self.accessibility.assign_alt_text(picture_shape, alt_text)
                 logger.debug(f"Inserted chart into picture placeholder: {chart_path}")
             else:
-                # Add as free-floating image
-                # Position in bottom right area
                 slide_width = slide.part.presentation.slide_width
                 slide_height = slide.part.presentation.slide_height
-                
+
                 img_width = Inches(4)
                 img_height = Inches(3)
                 left = slide_width - img_width - Inches(0.5)
                 top = slide_height - img_height - Inches(0.5)
-                
-                slide.shapes.add_picture(str(chart_path), left, top, img_width, img_height)
+
+                picture_shape = slide.shapes.add_picture(str(chart_path), left, top, img_width, img_height)
+                alt_text = self.accessibility.generate_alt_text(
+                    "chart",
+                    slide_plan,
+                    chart_path,
+                    chart_metadata
+                )
+                self.accessibility.assign_alt_text(picture_shape, alt_text)
                 logger.debug(f"Added chart as floating image: {chart_path}")
-                
+
         except Exception as e:
             logger.error(f"Failed to add chart image '{chart_path}': {e}")
 
-    def _add_image(self, slide, image_path: str) -> None:
+    def _add_image(
+        self,
+        slide,
+        image_path: Union[str, Path],
+        slide_plan: Optional[SlidePlan] = None,
+        visual_role: str = "image"
+    ) -> None:
         """Add image to slide."""
         try:
             image_path = Path(image_path)
             if not image_path.exists():
                 logger.error(f"Image file not found: {image_path}")
                 return
-            
+
             # Try to find picture placeholder first
             picture_placeholder = None
             for placeholder in slide.placeholders:
                 if placeholder.placeholder_format.type == 18:  # PICTURE
                     picture_placeholder = placeholder
                     break
-            
+
             if picture_placeholder:
-                # Use placeholder
-                picture_placeholder.insert_picture(str(image_path))
+                picture_shape = picture_placeholder.insert_picture(str(image_path))
+                alt_text = self.accessibility.generate_alt_text(
+                    visual_role,
+                    slide_plan,
+                    image_path
+                )
+                self.accessibility.assign_alt_text(picture_shape, alt_text)
                 logger.debug(f"Inserted image into picture placeholder: {image_path}")
             else:
-                # Add as free-floating image
-                # Position in upper right area if no chart is present
                 slide_width = slide.part.presentation.slide_width
-                
+
                 img_width = Inches(3)
                 img_height = Inches(2)
                 left = slide_width - img_width - Inches(0.5)
                 top = Inches(1)
-                
-                slide.shapes.add_picture(str(image_path), left, top, img_width, img_height)
+
+                picture_shape = slide.shapes.add_picture(str(image_path), left, top, img_width, img_height)
+                alt_text = self.accessibility.generate_alt_text(
+                    visual_role,
+                    slide_plan,
+                    image_path
+                )
+                self.accessibility.assign_alt_text(picture_shape, alt_text)
                 logger.debug(f"Added image as floating image: {image_path}")
-                
+
         except Exception as e:
             logger.error(f"Failed to add image '{image_path}': {e}")
 
-    def _add_native_chart(self, slide, chart_data) -> None:
+    def _add_native_chart(self, slide, chart_data, slide_plan: Optional[SlidePlan] = None) -> None:
         """Add native PowerPoint chart to slide."""
         try:
             # Import here to avoid circular imports
             from .native_chart_builder import NativeChartBuilder
-            
+
             # Convert chart data to NativeChartData if needed
             if isinstance(chart_data, dict):
                 chart_builder = NativeChartBuilder(self.template_parser)
                 native_chart = chart_builder.convert_legacy_chart_data(chart_data)
-                
+
                 if native_chart:
                     # Try to use chart placeholder first
                     chart_placeholder = self._find_chart_placeholder(slide)
                     if chart_placeholder:
-                        chart_builder.create_chart_in_placeholder(slide, native_chart, chart_placeholder)
+                        created = chart_builder.create_chart_in_placeholder(slide, native_chart, chart_placeholder)
                     else:
-                        chart_builder.create_native_chart(slide, native_chart)
-                    
-                    logger.debug(f"Added native chart: {native_chart.title}")
-                else:
-                    logger.warning("Failed to convert chart data to native format")
-            
+                        created = chart_builder.create_native_chart(slide, native_chart)
+
+                    if created:
+                        self._assign_chart_alt_text(slide, slide_plan, native_chart)
+                        logger.debug(f"Added native chart: {native_chart.title}")
+                    else:
+                        logger.warning("Failed to convert chart data to native format")
+
             elif isinstance(chart_data, NativeChartData):
                 chart_builder = NativeChartBuilder(self.template_parser)
-                chart_builder.create_native_chart(slide, chart_data)
-                logger.debug(f"Added native chart: {chart_data.title}")
-            
+                created = chart_builder.create_native_chart(slide, chart_data)
+                if created:
+                    self._assign_chart_alt_text(slide, slide_plan, chart_data)
+                    logger.debug(f"Added native chart: {chart_data.title}")
+                else:
+                    logger.warning(f"Failed to add native chart: {chart_data.title}")
+
             else:
                 logger.warning(f"Unsupported chart data type: {type(chart_data)}")
-                
+
         except Exception as e:
             logger.error(f"Failed to add native chart: {e}")
 
-    def _add_process_flow(self, slide, flow_path: str) -> None:
+    def _add_process_flow(self, slide, flow_path: str, slide_plan: Optional[SlidePlan] = None) -> None:
         """Add process flow SVG to slide."""
         try:
             flow_path = Path(flow_path)
             if not flow_path.exists():
                 logger.error(f"Process flow file not found: {flow_path}")
                 return
-            
+
             # Convert SVG to image for insertion
             # For now, just add as image - could be enhanced to embed SVG directly
-            self._add_image(slide, flow_path)
+            self._add_image(slide, flow_path, slide_plan, visual_role="process_flow")
             logger.debug(f"Added process flow: {flow_path}")
-            
+
         except Exception as e:
             logger.error(f"Failed to add process flow '{flow_path}': {e}")
+
+    def _assign_chart_alt_text(
+        self,
+        slide,
+        slide_plan: Optional[SlidePlan],
+        chart_data: Optional[Union[Dict[str, Any], NativeChartData]]
+    ) -> None:
+        """Assign generated alt text to the most recent chart shape."""
+        try:
+            chart_shape = None
+            for shape in reversed(list(slide.shapes)):
+                if getattr(shape, "has_chart", False) or shape.shape_type == MSO_SHAPE_TYPE.CHART:
+                    chart_shape = shape
+                    break
+
+            if chart_shape:
+                alt_text = self.accessibility.generate_alt_text(
+                    "chart",
+                    slide_plan,
+                    None,
+                    chart_data or getattr(slide_plan, "chart_data", None)
+                )
+                self.accessibility.assign_alt_text(chart_shape, alt_text)
+
+        except Exception as exc:
+            logger.debug(f"Unable to assign chart alt text: {exc}")
 
     def _find_chart_placeholder(self, slide) -> Optional[object]:
         """Find a chart placeholder on the slide."""
@@ -812,6 +879,12 @@ class SlideAssembler:
             try:
                 slide_violations = self._validate_slide_style(slide, slide_index, language) # Pass language
                 violations.extend(slide_violations)
+                accessibility_issues = self.accessibility.evaluate_slide_accessibility(
+                    slide,
+                    slide_index,
+                    self.validation_config
+                )
+                violations.extend(accessibility_issues)
             except Exception as e:
                 logger.warning(f"Failed to validate slide {slide_index}: {e}")
                 if self.validation_config.mode == "strict":

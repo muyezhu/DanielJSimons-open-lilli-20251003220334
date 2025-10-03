@@ -271,14 +271,14 @@ class PlaceholderStyleInfo(BaseModel):
 
 class StyleValidationConfig(BaseModel):
     """Configuration for style validation during presentation assembly."""
-    
+
     enabled: bool = Field(default=True, description="Enable style validation")
     mode: str = Field(
-        default="strict", 
+        default="strict",
         description="Validation mode: 'strict', 'lenient', or 'disabled'"
     )
     font_size_tolerance: int = Field(
-        default=2, 
+        default=2,
         description="Allowed font size deviation in points"
     )
     color_tolerance: float = Field(
@@ -300,6 +300,14 @@ class StyleValidationConfig(BaseModel):
     enforce_color_compliance: bool = Field(
         default=True,
         description="Enforce color compliance with theme"
+    )
+    enforce_contrast_ratio: bool = Field(
+        default=True,
+        description="Enforce WCAG contrast ratio between text and background"
+    )
+    min_contrast_ratio: float = Field(
+        default=4.5,
+        description="Minimum acceptable contrast ratio (WCAG AA default)"
     )
     allow_empty_placeholders: bool = Field(
         default=False,
@@ -331,6 +339,8 @@ class StyleValidationConfig(BaseModel):
                 "enforce_font_weight": True,
                 "enforce_bullet_characters": True,
                 "enforce_color_compliance": True,
+                "enforce_contrast_ratio": True,
+                "min_contrast_ratio": 4.5,
                 "allow_empty_placeholders": False,
                 "check_title_placeholders": True,
                 "check_content_placeholders": True,

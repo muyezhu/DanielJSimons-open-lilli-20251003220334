@@ -2,12 +2,16 @@
 
 import tempfile
 from pathlib import Path
+from typing import List
 from unittest.mock import Mock, patch
 
 import pytest
+from PIL import Image
 from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.util import Inches
 
-from open_lilli.models import Outline, SlidePlan
+from open_lilli.models import FontInfo, Outline, SlidePlan, TemplateStyle
 from open_lilli.slide_assembler import SlideAssembler
 from open_lilli.template_parser import TemplateParser
 
@@ -33,7 +37,19 @@ class TestSlideAssembler:
         # Mock presentation with layouts
         self.mock_template_parser.prs = Mock()
         self.mock_template_parser.prs.slide_layouts = [Mock() for _ in range(3)]
-        
+
+        # Provide basic style and palette information for accessibility helpers
+        self.mock_template_parser.template_style = TemplateStyle(
+            master_font=FontInfo(name="Calibri", size=12, weight="normal", color="#000000")
+        )
+        self.mock_template_parser.palette = {
+            "dk1": "#000000",
+            "lt1": "#FFFFFF",
+            "background": "#000000",
+            "acc1": "#FF0000",
+            "acc2": "#00FF00"
+        }
+
         self.assembler = SlideAssembler(self.mock_template_parser)
 
     def teardown_method(self):
@@ -196,9 +212,41 @@ class TestSlideAssembler:
         """Test handling of missing chart file."""
         mock_slide = Mock()
         mock_slide.placeholders = []
-        
+
         # Should not raise exception
         self.assembler._add_chart_image(mock_slide, "nonexistent.png")
+
+    def test_add_image_generates_alt_text(self):
+        """Images should receive generated alt text."""
+        class DummyPicture:
+            def __init__(self):
+                self.alt_text = ""
+
+        mock_slide = Mock()
+        mock_slide.placeholders = []
+        mock_slide.part = Mock()
+        mock_slide.part.presentation = Mock()
+        mock_slide.part.presentation.slide_width = 1000000
+        mock_slide.shapes = Mock()
+        dummy_picture = DummyPicture()
+        mock_slide.shapes.add_picture.return_value = dummy_picture
+
+        image_path = self.temp_dir / "sample.png"
+        Image.new("RGB", (10, 10), color="white").save(image_path)
+
+        slide_plan = SlidePlan(
+            index=2,
+            slide_type="content",
+            title="Growth Overview",
+            bullets=[],
+            layout_id=0,
+            image_query="team collaboration"
+        )
+
+        self.assembler._add_image(mock_slide, str(image_path), slide_plan)
+
+        assert dummy_picture.alt_text
+        assert "Growth Overview" in dummy_picture.alt_text
 
     def test_add_speaker_notes(self):
         """Test adding speaker notes to slide."""
@@ -211,8 +259,53 @@ class TestSlideAssembler:
         
         notes = "These are speaker notes"
         self.assembler._add_speaker_notes(mock_slide, notes)
-        
+
         assert mock_text_frame.text == notes
+
+    def test_contrast_violation_detected(self):
+        """Contrast checker should flag insufficient contrast."""
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[0])
+
+        textbox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+        textbox.text_frame.text = "Low contrast"
+        run = textbox.text_frame.paragraphs[0].runs[0]
+        run.font.color.rgb = RGBColor(255, 255, 255)
+        textbox.fill.solid()
+        textbox.fill.fore_color.rgb = RGBColor(255, 255, 255)
+
+        issues = self.assembler.accessibility.evaluate_slide_accessibility(
+            slide,
+            0,
+            self.assembler.validation_config
+        )
+
+        assert any(issue["type"] == "contrast" for issue in issues)
+
+    def test_enforce_reading_order_sorts_shapes(self):
+        """Reading order should follow top-to-bottom sequence."""
+        prs = Presentation()
+        blank_layout = prs.slide_layouts[-1]
+        slide = prs.slides.add_slide(blank_layout)
+
+        bottom_shape = slide.shapes.add_textbox(Inches(1), Inches(4), Inches(4), Inches(1))
+        bottom_shape.text_frame.text = "Bottom"
+        top_shape = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+        top_shape.text_frame.text = "Top"
+
+        def ordered_texts():
+            return [
+                shp.text_frame.text.strip()
+                for shp in slide.shapes
+                if hasattr(shp, "text_frame") and shp.text_frame and shp.text_frame.text.strip()
+            ]
+
+        before = ordered_texts()
+        self.assembler.accessibility.enforce_reading_order(slide)
+        after = ordered_texts()
+
+        assert before[0] == "Bottom"
+        assert after.index("Top") < after.index("Bottom")
 
     def test_add_fallback_slide(self):
         """Test adding fallback slide when normal creation fails."""
