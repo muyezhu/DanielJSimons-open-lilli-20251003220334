@@ -2,6 +2,7 @@
 
 import json
 from unittest.mock import Mock
+from pathlib import Path
 
 import pytest
 from openai import OpenAI
@@ -397,8 +398,8 @@ class TestContentGeneratorToneProfiles:
 
     def test_tone_profile_loading_file_not_found(self, mocker, caplog):
         """Test behavior when tone profiles file is not found."""
-        mocker.patch("open_lilli.content_generator.TONE_PROFILES_PATH.exists", return_value=False)
-
+        mocker.patch('pathlib.Path.exists', return_value=False)
+        
         # _load_tone_profiles_static is called during ContentGenerator initialization
         ContentGenerator(self.mock_client)
 
@@ -408,9 +409,10 @@ class TestContentGeneratorToneProfiles:
 
     def test_tone_profile_loading_invalid_yaml(self, mocker, caplog):
         """Test behavior when tone profiles file is not valid YAML."""
-        mocker.patch("open_lilli.content_generator.TONE_PROFILES_PATH.exists", return_value=True)
+        mocker.patch('pathlib.Path.exists', return_value=True)
         # Mock yaml.safe_load to simulate invalid YAML (e.g., returning a list instead of dict)
         mocker.patch("yaml.safe_load", return_value=["not", "a", "dict"])
+        mocker.patch("builtins.open", mocker.mock_open(read_data=""))
 
         ContentGenerator(self.mock_client)
 
@@ -418,7 +420,7 @@ class TestContentGeneratorToneProfiles:
 
     def test_tone_profile_loading_exception(self, mocker, caplog):
         """Test behavior when an exception occurs during tone profile loading."""
-        mocker.patch("open_lilli.content_generator.TONE_PROFILES_PATH.exists", return_value=True)
+        mocker.patch('pathlib.Path.exists', return_value=True)
         mocker.patch("builtins.open", side_effect=Exception("Test file read error"))
 
         ContentGenerator(self.mock_client)

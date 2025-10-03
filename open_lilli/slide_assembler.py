@@ -3,14 +3,17 @@
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Union, Tuple
 
 from pptx import Presentation
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.enum.dml import MSO_COLOR_TYPE
+from pptx.enum.dml import MSO_FILL
 
+from . import accessibility
 from .models import Outline, SlidePlan, StyleValidationConfig, FontInfo, BulletInfo, FontAdjustment, NativeChartData
 from .template_parser import TemplateParser
 from .exceptions import StyleError, ValidationConfigError
@@ -836,7 +839,7 @@ class SlideAssembler:
         else:
             logger.info("Style validation passed successfully")
 
-    def _validate_slide_style(self, slide, slide_index: int, language: str) -> List[Dict[str, any]]: # Add language
+    def _validate_slide_style(self, slide, slide_index: int, language: str) -> List[Dict[str, any]]:
         """
         Validate style for a single slide.
         
@@ -849,10 +852,24 @@ class SlideAssembler:
             List of violation dictionaries
         """
         violations = []
-        
+
+        # Check reading order
+        # Note: This is a simplified check. Real reading order can be more complex.
+        try:
+            sorted_shapes = accessibility.order_shapes_by_position(list(slide.shapes))
+            original_shape_ids = [s.shape_id for s in slide.shapes]
+            sorted_shape_ids = [s.shape_id for s in sorted_shapes]
+
+            if original_shape_ids != sorted_shape_ids:
+                # This check is very basic and might produce false positives depending on the template design.
+                # We'll log it as a debug message for now instead of a violation.
+                logger.debug(f"Shapes on slide {slide_index} may not be in a logical top-to-bottom reading order.")
+        except Exception as e:
+            logger.debug(f"Could not check reading order for slide {slide_index}: {e}")
+
         for shape in slide.shapes:
             try:
-                shape_violations = self._validate_shape_style(shape, slide_index, language) # Pass language
+                shape_violations = self._validate_shape_style(shape, slide, slide_index, language)
                 violations.extend(shape_violations)
             except Exception as e:
                 logger.debug(f"Failed to validate shape in slide {slide_index}: {e}")
@@ -860,12 +877,13 @@ class SlideAssembler:
         
         return violations
 
-    def _validate_shape_style(self, shape, slide_index: int, language: str) -> List[Dict[str, any]]: # Add language
+    def _validate_shape_style(self, shape, slide, slide_index: int, language: str) -> List[Dict[str, any]]:
         """
         Validate style for a single shape.
         
         Args:
             shape: Shape object to validate
+            slide: Slide object containing the shape
             slide_index: Index of the slide containing this shape
             language: Language code for the presentation
             
@@ -888,7 +906,7 @@ class SlideAssembler:
         # Validate each paragraph
         for para_index, paragraph in enumerate(text_frame.paragraphs):
             para_violations = self._validate_paragraph_style(
-                paragraph, placeholder_type, slide_index, para_index, language # Pass language
+                paragraph, placeholder_type, slide_index, para_index, language, shape, slide
             )
             violations.extend(para_violations)
         
@@ -910,7 +928,9 @@ class SlideAssembler:
         placeholder_type: Optional[int], 
         slide_index: int, 
         para_index: int,
-        language: str # Add language
+        language: str,
+        shape,
+        slide
     ) -> List[Dict[str, any]]:
         """
         Validate style for a single paragraph.
@@ -921,6 +941,8 @@ class SlideAssembler:
             slide_index: Index of the slide
             para_index: Index of the paragraph
             language: Language code for the presentation
+            shape: The shape containing the paragraph
+            slide: The slide containing the shape
             
         Returns:
             List of violation dictionaries
@@ -932,13 +954,13 @@ class SlideAssembler:
             return violations
         
         # Get expected style for this placeholder type
-        expected_font = self._get_expected_font(placeholder_type, paragraph.level, language) # Pass language
+        expected_font = self._get_expected_font(placeholder_type, paragraph.level, language)
         expected_bullet = self._get_expected_bullet(placeholder_type, paragraph.level)
         
         # Validate each run in the paragraph
         for run_index, run in enumerate(paragraph.runs):
             run_violations = self._validate_run_style(
-                run, expected_font, slide_index, para_index, run_index, language # Pass language
+                run, expected_font, slide_index, para_index, run_index, language, shape, slide
             )
             violations.extend(run_violations)
         
@@ -958,7 +980,9 @@ class SlideAssembler:
         slide_index: int, 
         para_index: int, 
         run_index: int,
-        language: str # Add language
+        language: str,
+        shape,
+        slide
     ) -> List[Dict[str, any]]:
         """
         Validate style for a single text run.
@@ -970,6 +994,8 @@ class SlideAssembler:
             para_index: Index of the paragraph
             run_index: Index of the run
             language: Language code for the presentation
+            shape: The shape containing the run
+            slide: The slide containing the shape
             
         Returns:
             List of violation dictionaries
@@ -1043,6 +1069,36 @@ class SlideAssembler:
                 font.color, expected_font.color, f"font color at {location}", slide_index
             )
             violations.extend(color_violations)
+
+        # Validate contrast
+        if self.validation_config.enforce_color_compliance:
+            try:
+                font_color = run.font.color
+                if font_color.type == MSO_COLOR_TYPE.RGB and font_color.rgb:
+                    fg_color_rgb = font_color.rgb
+                    
+                    bg_color_rgb = self._get_background_color(shape, slide)
+
+                    if fg_color_rgb and bg_color_rgb:
+                        is_large = False
+                        if run.font.size and run.font.size.pt >= 18:
+                            is_large = True
+                        elif run.font.size and run.font.size.pt >= 14 and run.font.bold:
+                            is_large = True
+                        
+                        if not accessibility.check_wcag_aa_contrast(fg_color_rgb, bg_color_rgb, is_large):
+                            contrast_ratio = accessibility.get_contrast_ratio(fg_color_rgb, bg_color_rgb)
+                            violations.append({
+                                'type': 'contrast',
+                                'description': f"Low contrast ratio ({contrast_ratio:.2f}:1) at {location}",
+                                'foreground': f"#{fg_color_rgb[0]:02x}{fg_color_rgb[1]:02x}{fg_color_rgb[2]:02x}",
+                                'background': f"#{bg_color_rgb[0]:02x}{bg_color_rgb[1]:02x}{bg_color_rgb[2]:02x}",
+                                'contrast_ratio': contrast_ratio,
+                                'is_large_text': is_large,
+                                'slide_index': slide_index
+                            })
+            except Exception as e:
+                logger.debug(f"Could not perform contrast check at {location}: {e}")
         
         return violations
 
@@ -1085,6 +1141,24 @@ class SlideAssembler:
             })
         
         return violations
+
+    def _get_background_color(self, shape, slide) -> Optional[Tuple[int, int, int]]:
+        """
+        Determines the background color for a given shape.
+        It checks the shape's fill first, then the slide's background.
+        """
+        # 1. Check shape fill
+        if shape.fill.type == MSO_FILL.SOLID:
+            return shape.fill.fore_color.rgb
+        
+        # 2. If no fill or transparent, check slide background
+        if slide.background.fill.type == MSO_FILL.SOLID:
+            return slide.background.fill.fore_color.rgb
+        
+        # Fallback to white for complex backgrounds (gradient, picture, etc.)
+        # A more sophisticated implementation could sample the color behind the text.
+        logger.debug(f"Defaulting to white background for shape, slide background is type {slide.background.fill.type}")
+        return (255, 255, 255)
 
     def _validate_color(
         self, 
