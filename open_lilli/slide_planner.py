@@ -8,13 +8,15 @@ from openai import OpenAI
 from .content_fit_analyzer import ContentFitAnalyzer, SmartContentFitter
 from .layout_recommender import LayoutRecommender
 from .models import (
-    ContentFitConfig, 
-    GenerationConfig, 
-    Outline, 
-    SlidePlan, 
-    VectorStoreConfig
+    ContentFitConfig,
+    DesignPattern,
+    GenerationConfig,
+    Outline,
+    SlidePlan,
+    VectorStoreConfig,
 )
 from .template_parser import TemplateParser
+from .template_intelligence import TemplateIntelligenceEngine
 
 logger = logging.getLogger(__name__)
 
@@ -28,21 +30,24 @@ class SlidePlanner:
         openai_client: Optional[OpenAI] = None,
         vector_config: Optional[VectorStoreConfig] = None,
         enable_ml_layouts: bool = True,
-        content_fit_config: Optional[ContentFitConfig] = None
+        content_fit_config: Optional[ContentFitConfig] = None,
+        design_pattern: Optional[DesignPattern] = None,
     ):
         """
         Initialize the slide planner.
-        
+
         Args:
             template_parser: TemplateParser instance for layout information
             openai_client: Optional OpenAI client for ML layout recommendations
             vector_config: Vector store configuration for ML system
             enable_ml_layouts: Whether to use ML-assisted layout selection
             content_fit_config: Configuration for content fit analysis
+            design_pattern: Optional design pattern override from template analysis
         """
         self.template_parser = template_parser
         self.layout_priorities = self._define_layout_priorities()
         self.enable_ml_layouts = enable_ml_layouts and openai_client is not None
+        self.design_pattern = self._resolve_design_pattern(design_pattern)
         
         # Initialize ML layout recommender if enabled
         if self.enable_ml_layouts:
@@ -54,7 +59,7 @@ class SlidePlanner:
         
         # Initialize content fit analyzer
         self.content_fit_analyzer = ContentFitAnalyzer(content_fit_config, openai_client)
-        
+
         # Initialize smart content fitter for rebalancing
         self.smart_fitter = SmartContentFitter(self.content_fit_analyzer)
         
@@ -73,7 +78,12 @@ class SlidePlanner:
             "comparison": "two_column",        # Comparison → two column as fallback
         }
 
-        logger.info(f"SlidePlanner initialized with {len(self.template_parser.layout_map)} available layouts. Upshift map: {self.layout_upshift_map}")
+        logger.info(
+            "SlidePlanner initialized with %s available layouts. Upshift map: %s. Pattern: %s",
+            len(self.template_parser.layout_map),
+            self.layout_upshift_map,
+            self.design_pattern.name if self.design_pattern else "unknown",
+        )
 
     def _define_layout_priorities(self) -> Dict[str, List[str]]:
         """
@@ -95,6 +105,41 @@ class SlidePlanner:
             "three_column": ["three_column", "content_dense", "two_column", "blank"]
         }
 
+    def _resolve_design_pattern(
+        self, override: Optional[DesignPattern]
+    ) -> Optional[DesignPattern]:
+        if override:
+            return override
+
+        try:
+            engine = TemplateIntelligenceEngine(self.template_parser)
+            pattern = engine.analyze()
+            logger.info("Template intelligence inferred pattern: %s", pattern.name)
+            return pattern
+        except Exception as exc:  # pragma: no cover - defensive path
+            logger.warning("Unable to derive template design pattern: %s", exc)
+            return None
+
+    def _apply_design_pattern_to_config(
+        self, config: GenerationConfig
+    ) -> GenerationConfig:
+        if not self.design_pattern:
+            return config
+
+        if config.max_bullets_per_slide <= 0:
+            return config
+
+        adjusted_limit = self.design_pattern.bullet_cap(
+            config.max_bullets_per_slide
+        )
+
+        if adjusted_limit == config.max_bullets_per_slide:
+            return config
+
+        adjusted_config = config.model_copy()
+        adjusted_config.max_bullets_per_slide = adjusted_limit
+        return adjusted_config
+
     def plan_slides(
         self, 
         outline: Outline, 
@@ -111,6 +156,7 @@ class SlidePlanner:
             List of detailed slide plans with layouts assigned
         """
         config = config or GenerationConfig()
+        config = self._apply_design_pattern_to_config(config)
         
         logger.info(f"Planning slides for outline with {outline.slide_count} slides")
         
@@ -155,16 +201,20 @@ class SlidePlanner:
         layout_recommendation = self._select_layout_with_ml(planned_slide)
         planned_slide.layout_id = layout_recommendation.layout_id
         
-        # Store ML recommendation metadata if available
-        if hasattr(planned_slide, 'ml_recommendation'):
-            planned_slide.ml_recommendation = layout_recommendation
-        else:
-            # Add as a custom attribute for debugging
-            planned_slide.__dict__['ml_recommendation'] = layout_recommendation
+        # Store ML recommendation metadata for downstream modules
+        planned_slide.__dict__['ml_recommendation'] = layout_recommendation
         
         # Mark slides that need splitting - removal of hard truncation (T-100: Support hierarchical bullets)
         bullet_texts = planned_slide.get_bullet_texts()
-        if len(bullet_texts) > config.max_bullets_per_slide and config.max_bullets_per_slide > 0:
+        if config.max_bullets_per_slide > 0:
+            planned_slide.target_bullet_count = config.max_bullets_per_slide
+        else:
+            planned_slide.target_bullet_count = None
+
+        if (
+            config.max_bullets_per_slide > 0
+            and len(bullet_texts) > config.max_bullets_per_slide
+        ):
             # Mark slide for splitting in _optimize_slide_sequence rather than truncating
             planned_slide.needs_splitting = True
             logger.info(f"Slide {slide.index}: Marked for splitting due to {len(bullet_texts)} bullets > {config.max_bullets_per_slide} limit")
@@ -183,6 +233,8 @@ class SlidePlanner:
         if not planned_slide.speaker_notes:
             planned_slide.speaker_notes = self._generate_speaker_notes(planned_slide)
         
+        planned_slide.color_guidance = self._generate_color_guidance(planned_slide)
+
         return planned_slide
 
     def _select_layout_with_ml(self, slide: SlidePlan) -> 'LayoutRecommendation':
@@ -350,6 +402,30 @@ class SlidePlanner:
         else:
             return f"Present the content of: {slide.title}"
 
+    def _generate_color_guidance(self, slide: SlidePlan) -> Optional[str]:
+        if not self.design_pattern:
+            return None
+
+        usage = self.design_pattern.accent_color_usage
+        background = self.design_pattern.background_brightness or "mixed"
+        accents = self.design_pattern.recommended_accent_colors
+
+        if usage == "minimal":
+            accent_text = accents[0] if accents else "a single accent"
+            return (
+                f"Keep the {background} background dominant and apply {accent_text} as a subtle highlight."
+            )
+        if usage == "vibrant":
+            accent_preview = ", ".join(accents[:3]) if accents else "the accent palette"
+            return (
+                f"Embrace vibrant accents ({accent_preview}) while ensuring text contrast remains high."
+            )
+
+        accent_preview = accents[0] if accents else "template accent"
+        return (
+            f"Balance neutral backgrounds with occasional {accent_preview} highlights for emphasis."
+        )
+
     def _optimize_slide_sequence(
         self, 
         slides: List[SlidePlan], 
@@ -366,7 +442,16 @@ class SlidePlanner:
             Optimized slide sequence
         """
         optimized_slides = slides.copy()
-        
+
+        # Ensure slides exceeding the configured limit are marked for splitting
+        if config.max_bullets_per_slide > 0:
+            for slide in optimized_slides:
+                bullet_count = len(slide.get_bullet_texts())
+                if bullet_count > config.max_bullets_per_slide:
+                    slide.needs_splitting = True
+                    if getattr(slide, "target_bullet_count", None) is None:
+                        slide.target_bullet_count = config.max_bullets_per_slide
+
         # Check if we need to split slides marked for splitting
         slides_to_add = []
         slides_to_remove = []

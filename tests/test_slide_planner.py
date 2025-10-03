@@ -4,7 +4,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from open_lilli.models import GenerationConfig, Outline, SlidePlan
+from open_lilli.models import (
+    DesignPattern,
+    DensityPreference,
+    FontInfo,
+    GenerationConfig,
+    Outline,
+    PlaceholderStyleInfo,
+    SlidePlan,
+    TemplateStyle,
+)
 from open_lilli.slide_planner import SlidePlanner
 from open_lilli.template_parser import TemplateParser
 
@@ -28,12 +37,53 @@ class TestSlidePlanner:
             self.mock_template_parser.layout_map.keys()
         )
         self.mock_template_parser.get_layout_index = lambda layout_type: self.mock_template_parser.layout_map.get(layout_type, 0)
-        
+
         # Mock presentation for validation
         self.mock_template_parser.prs = Mock()
         self.mock_template_parser.prs.slide_layouts = [Mock() for _ in range(6)]
-        
-        self.planner = SlidePlanner(self.mock_template_parser)
+
+        self.mock_template_parser.palette = {
+            "lt1": "#FFFFFF",
+            "dk1": "#000000",
+            "acc1": "#3366FF",
+        }
+        self.mock_template_parser.template_style = TemplateStyle(
+            master_font=FontInfo(name="Arial", size=12.0, color="#000000"),
+            placeholder_styles={
+                1: PlaceholderStyleInfo(
+                    placeholder_type=1,
+                    type_name="TITLE",
+                    default_font=FontInfo(name="Arial", size=32.0, color="#000000"),
+                    fill_color="#FFFFFF",
+                ),
+                2: PlaceholderStyleInfo(
+                    placeholder_type=2,
+                    type_name="BODY",
+                    default_font=FontInfo(name="Arial", size=18.0, color="#333333"),
+                    fill_color="#FFFFFF",
+                ),
+            },
+        )
+        self.mock_template_parser.analyze_layout_placeholders.return_value = {
+            "total_placeholders": 4,
+            "placeholder_details": [],
+        }
+
+        self.default_design_pattern = DesignPattern(
+            name="Balanced",
+            density_preference=DensityPreference.BALANCED,
+            accent_color_usage="balanced",
+            whitespace_ratio=0.5,
+            density_multiplier=1.0,
+            recommended_max_bullets=5,
+            primary_text_color="#000000",
+            background_brightness="light",
+            recommended_accent_colors=["#3366FF"],
+        )
+
+        self.planner = SlidePlanner(
+            self.mock_template_parser, design_pattern=self.default_design_pattern
+        )
 
     def create_test_outline(self) -> Outline:
         """Create a test outline."""
@@ -185,12 +235,66 @@ class TestSlidePlanner:
             title="Short Slide",
             bullets=["Point 1", "Point 2"]
         )
-        
+
         split_slides = self.planner._split_slide(slide, max_bullets=5)
-        
+
         # Should return original slide unchanged
         assert len(split_slides) == 1
         assert split_slides[0] == slide
+
+    def test_design_pattern_adjusts_bullet_density(self):
+        """Minimalist patterns should reduce bullet density compared to balanced patterns (T-103)."""
+        slides = [
+            SlidePlan(
+                index=0,
+                slide_type="title",
+                title="Density Test",
+                bullets=[],
+            ),
+            SlidePlan(
+                index=1,
+                slide_type="content",
+                title="Key Points",
+                bullets=[f"Point {i}" for i in range(6)],
+            ),
+        ]
+
+        outline = Outline(title="Density Test", slides=slides)
+        config = GenerationConfig(max_slides=10, max_bullets_per_slide=6)
+
+        minimal_pattern = self.default_design_pattern.model_copy(
+            update={
+                "name": "Minimalist",
+                "density_preference": DensityPreference.MINIMAL,
+                "density_multiplier": 0.5,
+                "recommended_max_bullets": 3,
+                "accent_color_usage": "minimal",
+            }
+        )
+
+        minimal_planner = SlidePlanner(
+            self.mock_template_parser, design_pattern=minimal_pattern
+        )
+        balanced_planner = SlidePlanner(
+            self.mock_template_parser, design_pattern=self.default_design_pattern
+        )
+
+        minimal_result = minimal_planner.plan_slides(outline, config)
+        balanced_result = balanced_planner.plan_slides(outline, config)
+
+        minimal_max = max(
+            len(slide.get_bullet_texts())
+            for slide in minimal_result
+            if slide.slide_type == "content"
+        )
+        balanced_max = max(
+            len(slide.get_bullet_texts())
+            for slide in balanced_result
+            if slide.slide_type == "content"
+        )
+
+        assert minimal_max < balanced_max
+        assert all(slide.color_guidance for slide in minimal_result)
 
     def test_optimize_slide_sequence_splitting(self):
         """Test slide sequence optimization with splitting."""
