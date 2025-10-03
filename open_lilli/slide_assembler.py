@@ -19,6 +19,7 @@ from .models import (
 from .template_parser import TemplateParser
 from .exceptions import StyleError, ValidationConfigError
 from .visual_proofreader import VisualProofreader # Assuming this path is correct
+from .postprocess import PostProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,8 @@ class SlideAssembler:
     def __init__(
         self, 
         template_parser: TemplateParser,
-        validation_config: Optional[StyleValidationConfig] = None
+        validation_config: Optional[StyleValidationConfig] = None,
+        enable_postprocessing: bool = True
     ):
         """
         Initialize the slide assembler.
@@ -38,11 +40,19 @@ class SlideAssembler:
         Args:
             template_parser: TemplateParser instance for template access
             validation_config: Style validation configuration
+            enable_postprocessing: Whether to enable post-processing cleanup
         """
         self.template_parser = template_parser
         self.max_title_length = 60
         self.max_bullet_length = 120
         self.validation_config = validation_config or StyleValidationConfig()
+        self.enable_postprocessing = enable_postprocessing
+        
+        # Initialize post-processor
+        self.post_processor = PostProcessor(
+            keep_empty_title=True,  # Keep empty title placeholders
+            verbose=False
+        ) if enable_postprocessing else None
         
         # Conditionally initialize the VisualProofreader based on configuration.
         # This allows for LLM-based checks if enabled.
@@ -68,6 +78,7 @@ class SlideAssembler:
 
         logger.info("SlideAssembler initialized")
         logger.debug(f"Style validation: {self.validation_config.enabled}, mode: {self.validation_config.mode}")
+        logger.debug(f"Post-processing enabled: {self.enable_postprocessing}")
         logger.debug(f"Visual Proofreader enabled: {self.validation_config.enable_visual_proofreader}, instance: {'present' if self.visual_proofreader else 'None'}")
 
     def assemble(
@@ -118,6 +129,22 @@ class SlideAssembler:
         
         # Apply presentation metadata
         self._apply_metadata(prs, outline)
+        
+        # Post-process presentation to clean up shapes and placeholders
+        if self.enable_postprocessing and self.post_processor:
+            logger.info("Running post-processing cleanup...")
+            try:
+                stats = self.post_processor.process_presentation(
+                    prs,
+                    remove_non_placeholders=True,
+                    hide_empty_placeholders=True
+                )
+                logger.info(
+                    f"Post-processing complete: {stats['non_placeholders_removed']} non-placeholders removed, "
+                    f"{stats['empty_placeholders_hidden']} empty placeholders hidden"
+                )
+            except Exception as e:
+                logger.warning(f"Post-processing failed: {e}. Continuing without cleanup.")
         
         # Validate presentation style before saving
         self.validate_presentation_style(prs)
@@ -191,6 +218,22 @@ class SlideAssembler:
                 
             except Exception as e:
                 logger.error(f"Failed to replace slide {target_idx}: {e}")
+        
+        # Post-process presentation to clean up shapes and placeholders
+        if self.enable_postprocessing and self.post_processor:
+            logger.info("Running post-processing cleanup on patched presentation...")
+            try:
+                stats = self.post_processor.process_presentation(
+                    prs,
+                    remove_non_placeholders=True,
+                    hide_empty_placeholders=True
+                )
+                logger.info(
+                    f"Post-processing complete: {stats['non_placeholders_removed']} non-placeholders removed, "
+                    f"{stats['empty_placeholders_hidden']} empty placeholders hidden"
+                )
+            except Exception as e:
+                logger.warning(f"Post-processing failed: {e}. Continuing without cleanup.")
         
         # Validate patched presentation style
         self.validate_presentation_style(prs)
