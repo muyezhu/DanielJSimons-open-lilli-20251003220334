@@ -334,6 +334,9 @@ class SlideAssembler:
         
         layout = prs.slide_layouts[layout_index]
         slide = prs.slides.add_slide(layout)
+
+        # Remove non-placeholder shapes from the layout before adding content
+        self._remove_non_placeholder_shapes(slide)
         
         # Log if content was summarized by LLM
         if hasattr(slide_plan, 'summarized_by_llm') and slide_plan.summarized_by_llm:
@@ -2245,6 +2248,36 @@ class SlideAssembler:
         except Exception as e:
             logger.debug(f"Error adjusting text frame font: {e}")
 
+    def _remove_non_placeholder_shapes(self, slide):
+        """
+        Removes any free-floating shapes that are not placeholders from a slide.
+        This is useful for cleaning up slides created from layouts that may have
+        non-placeholder shapes (e.g., decorative elements) that are not wanted.
+        A whitelist can be used to preserve specific non-placeholder shapes if needed.
+        """
+        # Whitelist of shape names to preserve even if they are not placeholders.
+        # This could be configured externally if needed.
+        whitelist = []
+
+        shapes_to_remove = []
+        for shape in slide.shapes:
+            if not shape.is_placeholder:
+                # Preserve whitelisted shapes
+                if shape.name in whitelist:
+                    logger.debug(f"Preserving non-placeholder shape '{shape.name}' based on whitelist.")
+                    continue
+                shapes_to_remove.append(shape)
+
+        if shapes_to_remove:
+            logger.info(f"Removing {len(shapes_to_remove)} non-placeholder shapes from slide.")
+            for shape in shapes_to_remove:
+                try:
+                    # To remove a shape, we get its element and remove it from its parent
+                    element = shape._element
+                    element.getparent().remove(element)
+                except Exception as e:
+                    logger.warning(f"Could not remove non-placeholder shape '{getattr(shape, 'name', 'Unnamed')}': {e}")
+
     def _hide_empty_placeholder(self, placeholder, placeholder_name: str) -> None:
         """
         Hide an empty placeholder to avoid style validation warnings.
@@ -2302,33 +2335,49 @@ class SlideAssembler:
 
     def _remove_empty_placeholders_from_slide(self, slide) -> int:
         """
-        Remove or hide all empty placeholders from a slide to avoid style warnings.
+        Hides any empty placeholders on a slide to prevent style warnings.
+        - A text placeholder is empty if its text frame contains no visible text.
+        - A picture placeholder is empty if it has not been filled with an image.
         
         Args:
             slide: Slide object to process
             
         Returns:
-            Number of placeholders hidden/removed
+            Number of placeholders hidden
         """
         hidden_count = 0
         
         try:
+            placeholders_to_hide = []
             for placeholder in slide.placeholders:
-                # Check if placeholder is empty
-                is_empty = True
+                is_empty = False
                 
-                if hasattr(placeholder, 'text_frame') and placeholder.text_frame:
-                    if placeholder.text_frame.text.strip():
-                        is_empty = False
-                elif hasattr(placeholder, 'text') and placeholder.text:
-                    if placeholder.text.strip():
-                        is_empty = False
+                # Rule 1: Skip Title placeholders, they are handled separately
+                if placeholder.placeholder_format.type == PP_PLACEHOLDER.TITLE:
+                    continue
+
+                # Rule 2: Check for empty picture placeholders.
+                # When a picture is inserted, the placeholder's shape_type changes
+                # from PLACEHOLDER to PICTURE. If it's still a PLACEHOLDER, it's empty.
+                if placeholder.placeholder_format.type == PP_PLACEHOLDER.PICTURE:
+                    if placeholder.shape_type == MSO_SHAPE_TYPE.PLACEHOLDER:
+                        is_empty = True
                 
-                # Hide empty placeholders (except title which should always be visible)
-                if is_empty and placeholder.placeholder_format.type != 1:  # Not TITLE
-                    placeholder_type_name = self._get_placeholder_type_name(placeholder.placeholder_format.type)
-                    self._hide_empty_placeholder(placeholder, placeholder_type_name)
-                    hidden_count += 1
+                # Rule 3: Check for empty text-based placeholders (Body, Object, etc.)
+                elif hasattr(placeholder, 'text_frame') and placeholder.text_frame:
+                    if not placeholder.text_frame.text.strip():
+                        # Also check if it has been filled with a chart or table.
+                        # If so, it would be a GraphicFrame, not a Placeholder.
+                        if placeholder.shape_type == MSO_SHAPE_TYPE.PLACEHOLDER:
+                            is_empty = True
+
+                if is_empty:
+                    placeholders_to_hide.append(placeholder)
+
+            for ph in placeholders_to_hide:
+                placeholder_type_name = self._get_placeholder_type_name(ph.placeholder_format.type)
+                self._hide_empty_placeholder(ph, placeholder_type_name)
+                hidden_count += 1
         
         except Exception as e:
             logger.warning(f"Error processing empty placeholders: {e}")
