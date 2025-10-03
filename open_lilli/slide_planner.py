@@ -15,6 +15,7 @@ from .models import (
     VectorStoreConfig
 )
 from .template_parser import TemplateParser
+from .template_intelligence_engine import TemplateIntelligenceEngine, DesignPattern
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,14 @@ class SlidePlanner:
         # Initialize smart content fitter for rebalancing
         self.smart_fitter = SmartContentFitter(self.content_fit_analyzer)
         
+        # Initialize template intelligence engine (T-102, T-103)
+        self.template_intelligence = TemplateIntelligenceEngine()
+        self.design_pattern = None
+        self.content_hints = None
+        
+        # Analyze template design pattern
+        self._analyze_template_pattern()
+        
         # Define layout up-shift hierarchy (T-99: Extended Layout Upshift Map)
         self.layout_upshift_map = {
             "content": "two_column",           # Standard content → two column for better spacing
@@ -74,6 +83,102 @@ class SlidePlanner:
         }
 
         logger.info(f"SlidePlanner initialized with {len(self.template_parser.layout_map)} available layouts. Upshift map: {self.layout_upshift_map}")
+
+    def _analyze_template_pattern(self) -> None:
+        """Analyze template design pattern for content optimization (T-102, T-103)."""
+        try:
+            # Analyze the template
+            pattern_analysis = self.template_intelligence.analyze_template(
+                str(self.template_parser.template_path)
+            )
+            
+            self.design_pattern = pattern_analysis.primary_pattern
+            self.content_hints = pattern_analysis.characteristics.get("content_hints", {})
+            
+            logger.info(f"Template design pattern detected: {self.design_pattern.value} "
+                       f"(confidence: {pattern_analysis.confidence:.2f})")
+            
+            # Adjust content fit config based on design pattern (T-103)
+            self._adjust_for_template_intent()
+            
+        except Exception as e:
+            logger.warning(f"Failed to analyze template pattern: {e}. Using defaults.")
+            self.design_pattern = DesignPattern.CLASSIC
+            self.content_hints = {
+                "optimal_bullet_count": 5,
+                "optimal_word_count": 50,
+                "supports_hierarchy": True,
+                "supports_visuals": True,
+            }
+    
+    def _adjust_for_template_intent(self) -> None:
+        """Adjust planner settings based on template design pattern (T-103)."""
+        if not self.design_pattern or not self.content_hints:
+            return
+        
+        logger.info(f"Adjusting planner for {self.design_pattern.value} template")
+        
+        # Adjust content fit config based on design pattern
+        if self.content_fit_analyzer.config:
+            config = self.content_fit_analyzer.config
+            
+            if self.design_pattern == DesignPattern.MINIMALIST:
+                # Minimalist: fewer bullets, more white space
+                config.lines_per_placeholder = 5
+                config.split_threshold = 1.2  # Split earlier
+                config.font_tune_threshold = 1.05  # Tune font earlier
+                logger.info("Minimalist template: reduced density targets, earlier splitting")
+                
+            elif self.design_pattern == DesignPattern.CORPORATE:
+                # Corporate: balanced approach
+                config.lines_per_placeholder = 8
+                config.split_threshold = 1.5
+                config.font_tune_threshold = 1.1
+                logger.info("Corporate template: standard density targets")
+                
+            elif self.design_pattern == DesignPattern.ACADEMIC:
+                # Academic: more content allowed
+                config.lines_per_placeholder = 10
+                config.split_threshold = 1.8  # Allow more content before splitting
+                config.font_tune_threshold = 1.2
+                logger.info("Academic template: increased density targets, later splitting")
+                
+            elif self.design_pattern == DesignPattern.TECHNICAL:
+                # Technical: dense information display
+                config.lines_per_placeholder = 12
+                config.split_threshold = 2.0
+                config.font_tune_threshold = 1.3
+                logger.info("Technical template: maximum density targets")
+                
+            elif self.design_pattern == DesignPattern.CREATIVE:
+                # Creative: more visual space needed
+                config.lines_per_placeholder = 4
+                config.split_threshold = 1.1
+                config.font_tune_threshold = 1.0  # Avoid font tuning
+                logger.info("Creative template: minimal text density, preserve visuals")
+                
+            elif self.design_pattern == DesignPattern.ELEGANT:
+                # Elegant: generous spacing
+                config.lines_per_placeholder = 6
+                config.split_threshold = 1.3
+                config.font_tune_threshold = 1.05
+                logger.info("Elegant template: moderate density with generous spacing")
+        
+        # Adjust layout priorities based on design pattern
+        if self.design_pattern == DesignPattern.MINIMALIST:
+            # Prefer simpler layouts
+            self.layout_priorities["content"] = ["content", "blank", "section"]
+            self.layout_priorities["image"] = ["image", "blank"]
+            
+        elif self.design_pattern == DesignPattern.CREATIVE:
+            # Prefer asymmetric and visual layouts
+            self.layout_priorities["content"] = ["image_content", "two_column", "content"]
+            self.layout_priorities["image"] = ["image", "image_content"]
+            
+        elif self.design_pattern == DesignPattern.TECHNICAL:
+            # Prefer dense, structured layouts
+            self.layout_priorities["content"] = ["content_dense", "two_column", "three_column", "content"]
+            self.layout_priorities["chart"] = ["chart", "content_dense", "two_column"]
 
     def _define_layout_priorities(self) -> Dict[str, List[str]]:
         """
@@ -162,12 +267,17 @@ class SlidePlanner:
             # Add as a custom attribute for debugging
             planned_slide.__dict__['ml_recommendation'] = layout_recommendation
         
-        # Mark slides that need splitting - removal of hard truncation (T-100: Support hierarchical bullets)
+        # Mark slides that need splitting - use template-aware thresholds (T-103)
         bullet_texts = planned_slide.get_bullet_texts()
-        if len(bullet_texts) > config.max_bullets_per_slide and config.max_bullets_per_slide > 0:
+        
+        # Use template-specific bullet count if available
+        optimal_bullets = self.content_hints.get("optimal_bullet_count", config.max_bullets_per_slide)
+        effective_max = min(config.max_bullets_per_slide, optimal_bullets * 1.5) if config.max_bullets_per_slide > 0 else optimal_bullets * 1.5
+        
+        if len(bullet_texts) > effective_max:
             # Mark slide for splitting in _optimize_slide_sequence rather than truncating
             planned_slide.needs_splitting = True
-            logger.info(f"Slide {slide.index}: Marked for splitting due to {len(bullet_texts)} bullets > {config.max_bullets_per_slide} limit")
+            logger.info(f"Slide {slide.index}: Marked for splitting due to {len(bullet_texts)} bullets > {effective_max:.0f} limit (template optimal: {optimal_bullets})")
         
         # Enhance image queries based on content
         if config.include_images and not planned_slide.image_query:
