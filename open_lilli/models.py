@@ -1139,3 +1139,76 @@ class VisualExcellenceConfig(BaseModel):
                 "enable_generative_ai": False
             }
         }
+
+
+class TemplateIssue(BaseModel):
+    """Represents a single issue found during template validation."""
+    
+    check_id: str = Field(..., description="Identifier for the check that failed, e.g., 'missing_layout'.")
+    severity: str = Field(..., description="Severity of the issue: 'low', 'medium', 'high'.")
+    message: str = Field(..., description="Description of the issue found.")
+    suggestion: str = Field(..., description="Suggestion on how to fix the issue.")
+
+    class Config:
+        """Pydantic configuration."""
+        json_schema_extra = {
+            "example": {
+                "check_id": "low_contrast",
+                "severity": "medium",
+                "message": "Potential low contrast in placeholder 'Body' (Text: #FFFFFF, Background: #EEEEEE).",
+                "suggestion": "Ensure text color has sufficient contrast against the placeholder's background color."
+            }
+        }
+
+
+class TemplateValidationResult(BaseModel):
+    """Result of a template compatibility check."""
+    
+    status: str = Field(..., description="Overall status: 'pass' or 'fail'.")
+    summary: str = Field(..., description="A human-readable summary of the validation result.")
+    issues: List[TemplateIssue] = Field(default_factory=list, description="List of issues found in the template.")
+
+    class Config:
+        """Pydantic configuration."""
+        json_schema_extra = {
+            "example": {
+                "status": "fail",
+                "summary": "Validation FAIL: Found 2 issues.",
+                "issues": [
+                    {
+                        "check_id": "missing_layout",
+                        "severity": "high",
+                        "message": "Essential layout type 'two_column' is missing.",
+                        "suggestion": "Ensure your template has a slide layout that can be classified as 'two_column'."
+                    }
+                ]
+            }
+        }
+
+
+class DesignPattern(BaseModel):
+    """
+    Represents the detected design pattern of a template based on visual analysis.
+    """
+    style_name: str = Field(..., description="The classified name of the design style (e.g., 'minimalist', 'corporate').")
+    density_score: float = Field(..., ge=0.0, le=1.0, description="Content density score (0=sparse, 1=dense).")
+    complexity_score: float = Field(..., ge=0.0, le=1.0, description="Visual complexity score (0=simple, 1=complex).")
+    formalness_score: float = Field(..., ge=0.0, le=1.0, description="Formality score (0=informal, 1=formal).")
+    dominant_colors: List[str] = Field(default_factory=list, description="List of dominant accent colors in hex.")
+    key_fonts: Dict[str, str] = Field(default_factory=dict, description="Key fonts used (e.g., 'major', 'minor').")
+
+    class Config:
+        """Pydantic configuration."""
+        json_schema_extra = {
+            "example": {
+                "style_name": "minimalist",
+                "density_score": 0.2,
+                "complexity_score": 0.3,
+                "formalness_score": 0.5,
+                "dominant_colors": ["#1F497D", "#4F81BD", "#9BBB59"],
+                "key_fonts": {
+                    "major": "Calibri Light",
+                    "minor": "Calibri"
+                }
+            }
+        }

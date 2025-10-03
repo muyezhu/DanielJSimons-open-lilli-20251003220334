@@ -8,10 +8,11 @@ from openai import OpenAI
 from .content_fit_analyzer import ContentFitAnalyzer, SmartContentFitter
 from .layout_recommender import LayoutRecommender
 from .models import (
-    ContentFitConfig, 
-    GenerationConfig, 
-    Outline, 
-    SlidePlan, 
+    ContentFitConfig,
+    DesignPattern,
+    GenerationConfig,
+    Outline,
+    SlidePlan,
     VectorStoreConfig
 )
 from .template_parser import TemplateParser
@@ -23,12 +24,13 @@ class SlidePlanner:
     """Converts outlines into detailed slide plans with ML-assisted layout selection."""
 
     def __init__(
-        self, 
+        self,
         template_parser: TemplateParser,
         openai_client: Optional[OpenAI] = None,
         vector_config: Optional[VectorStoreConfig] = None,
         enable_ml_layouts: bool = True,
-        content_fit_config: Optional[ContentFitConfig] = None
+        content_fit_config: Optional[ContentFitConfig] = None,
+        design_pattern: Optional[DesignPattern] = None
     ):
         """
         Initialize the slide planner.
@@ -39,8 +41,10 @@ class SlidePlanner:
             vector_config: Vector store configuration for ML system
             enable_ml_layouts: Whether to use ML-assisted layout selection
             content_fit_config: Configuration for content fit analysis
+            design_pattern: The detected design pattern of the template.
         """
         self.template_parser = template_parser
+        self.design_pattern = design_pattern
         self.layout_priorities = self._define_layout_priorities()
         self.enable_ml_layouts = enable_ml_layouts and openai_client is not None
         
@@ -111,7 +115,18 @@ class SlidePlanner:
             List of detailed slide plans with layouts assigned
         """
         config = config or GenerationConfig()
-        
+
+        # Adjust generation config based on design pattern
+        if self.design_pattern:
+            if self.design_pattern.style_name == 'minimalist':
+                # Reduce bullet points for a cleaner look
+                config.max_bullets_per_slide = min(config.max_bullets_per_slide, 3)
+                logger.info(f"Minimalist design detected. Adjusting max bullets per slide to {config.max_bullets_per_slide}.")
+            elif self.design_pattern.style_name == 'data_heavy':
+                # Allow more bullet points for dense templates
+                config.max_bullets_per_slide = max(config.max_bullets_per_slide, 8)
+                logger.info(f"Data-heavy design detected. Adjusting max bullets per slide to {config.max_bullets_per_slide}.")
+
         logger.info(f"Planning slides for outline with {outline.slide_count} slides")
         
         planned_slides = []
