@@ -19,6 +19,7 @@ from .models import (
 from .template_parser import TemplateParser
 from .exceptions import StyleError, ValidationConfigError
 from .visual_proofreader import VisualProofreader # Assuming this path is correct
+from .postprocess import postprocess_presentation
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +116,13 @@ class SlideAssembler:
                 logger.error(f"Failed to add slide {slide_plan.index}: {e}")
                 # Add a basic slide as fallback
                 self._add_fallback_slide(prs, slide_plan)
-        
+
         # Apply presentation metadata
         self._apply_metadata(prs, outline)
-        
+
+        # Perform post-processing cleanup before validation and save
+        postprocess_presentation(prs)
+
         # Validate presentation style before saving
         self.validate_presentation_style(prs)
         
@@ -191,7 +195,10 @@ class SlideAssembler:
                 
             except Exception as e:
                 logger.error(f"Failed to replace slide {target_idx}: {e}")
-        
+
+        # Clean presentation to remove stray shapes before validation
+        postprocess_presentation(prs)
+
         # Validate patched presentation style
         self.validate_presentation_style(prs)
         
