@@ -141,10 +141,13 @@ class SlidePlanner:
             planned_slide = self._plan_individual_slide(slide, current_config)
             planned_slides.append(planned_slide)
         
-        # Apply global optimizations
+        # First pass of optimizations: split slides based on simple bullet counts.
+        # This provides a quick, rough cut for very long lists.
         planned_slides = self._optimize_slide_sequence(planned_slides, current_config)
         
-        # Apply content fit optimization
+        # Second pass of optimizations: use advanced content fit analysis to handle
+        # text overflow based on line estimation, potentially splitting slides further
+        # or applying other adjustments like font size changes.
         planned_slides = self._optimize_content_fit(planned_slides, current_config)
         
         # Validate the plan
