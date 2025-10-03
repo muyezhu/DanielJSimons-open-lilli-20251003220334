@@ -140,16 +140,28 @@ class NativeChartBuilder:
         """
         try:
             # Set chart title
-            if chart.has_title:
+            if chart_config.title and hasattr(chart, "has_title"):
+                try:
+                    chart.has_title = True
+                except Exception:
+                    logger.debug("Chart title property not settable")
+
+            if chart_config.title and chart.has_title:
                 chart.chart_title.text_frame.text = chart_config.title
-                
+
                 # Style the title
                 title_paragraph = chart.chart_title.text_frame.paragraphs[0]
                 title_run = title_paragraph.runs[0]
                 title_run.font.size = Pt(14)
                 title_run.font.bold = True
-            
+
             # Configure legend
+            if hasattr(chart, "has_legend"):
+                try:
+                    chart.has_legend = chart_config.has_legend
+                except Exception:
+                    logger.debug("Chart legend property not settable")
+
             if chart_config.has_legend and chart.has_legend:
                 chart.legend.position = XL_LEGEND_POSITION.RIGHT
                 chart.legend.include_in_layout = False
@@ -326,8 +338,11 @@ class NativeChartBuilder:
                 XL_CHART_TYPE.COLUMN_CLUSTERED
             )
             
-            # Insert chart into placeholder
-            chart = placeholder.insert_chart(xl_chart_type, chart_data).chart
+            if hasattr(placeholder, "insert_chart"):
+                chart = placeholder.insert_chart(xl_chart_type, chart_data).chart
+            else:
+                logger.warning("Placeholder does not support chart insertion; using default position")
+                return self.create_native_chart(slide, chart_config)
             
             # Configure chart appearance
             self._configure_chart_appearance(chart, chart_config)

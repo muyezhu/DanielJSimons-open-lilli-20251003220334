@@ -598,5 +598,5 @@ class ProcessFlowGenerator:
             issues.append("Flow should have at least one start step")
         if not end_steps:
             issues.append("Flow should have at least one end step")
-        
+
         return issues

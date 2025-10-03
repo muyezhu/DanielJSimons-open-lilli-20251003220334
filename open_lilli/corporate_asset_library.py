@@ -583,5 +583,5 @@ class CorporateAssetLibrary:
         # Boost if keyword appears in important positions
         if keyword_lower in content_lower[:100]:  # Beginning of content
             score += 0.3
-        
+
         return score

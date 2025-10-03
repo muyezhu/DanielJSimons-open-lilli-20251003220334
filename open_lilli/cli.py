@@ -15,7 +15,13 @@ from rich.table import Table
 from . import __version__
 from .content_generator import ContentGenerator
 from .content_processor import ContentProcessor
-from .models import GenerationConfig
+from .models import (
+    GenerationConfig,
+    VisualExcellenceConfig,
+    AssetLibraryConfig,
+    VectorStoreConfig,
+    ContentFitConfig,
+)
 from .outline_generator import OutlineGenerator
 from .reviewer import Reviewer
 from .slide_assembler import SlideAssembler
@@ -24,7 +30,6 @@ from .template_parser import TemplateParser
 from .visual_generator import VisualGenerator
 from .regeneration_manager import RegenerationManager
 from .template_ingestion import TemplateIngestionPipeline
-from .models import VectorStoreConfig, ContentFitConfig
 
 # Load environment variables
 load_dotenv()
@@ -127,6 +132,36 @@ def cli():
     is_flag=True,
     help="Enable verbose output"
 )
+@click.option(
+    "--disable-native-charts",
+    is_flag=True,
+    help="Disable native PowerPoint chart insertion"
+)
+@click.option(
+    "--disable-process-flows",
+    is_flag=True,
+    help="Disable Mermaid-based process flow diagrams"
+)
+@click.option(
+    "--dam-api-url",
+    default=None,
+    help="Corporate DAM API base URL for brand assets"
+)
+@click.option(
+    "--dam-api-key",
+    default=None,
+    help="API key for the corporate DAM"
+)
+@click.option(
+    "--strict-brand",
+    is_flag=True,
+    help="Enforce strict brand compliance and disable external asset fallbacks"
+)
+@click.option(
+    "--no-asset-fallback",
+    is_flag=True,
+    help="Disable fallback to external asset sources when corporate assets are unavailable"
+)
 def generate(
     template: Path,
     input_path: Path,
@@ -142,7 +177,13 @@ def generate(
     max_iterations: int,
     assets_dir: Path,
     model: str,
-    verbose: bool
+    verbose: bool,
+    disable_native_charts: bool,
+    disable_process_flows: bool,
+    dam_api_url: Optional[str],
+    dam_api_key: Optional[str],
+    strict_brand: bool,
+    no_asset_fallback: bool,
 ):
     """Generate a PowerPoint presentation from input content."""
     
@@ -177,7 +218,31 @@ def generate(
         include_charts=not no_charts,
         max_iterations=max_iterations
     )
-    
+
+    # Build visual excellence configuration
+    enable_asset_library = bool(
+        dam_api_url or dam_api_key or strict_brand or no_asset_fallback
+    )
+    asset_library_config = None
+    if enable_asset_library:
+        fallback_allowed = not (strict_brand or no_asset_fallback)
+        asset_library_config = AssetLibraryConfig(
+            dam_api_url=dam_api_url,
+            api_key=dam_api_key,
+            brand_guidelines_strict=strict_brand,
+            fallback_to_external=fallback_allowed,
+        )
+
+    visual_config = VisualExcellenceConfig(
+        enable_native_charts=not disable_native_charts,
+        enable_process_flows=not disable_process_flows,
+        enable_asset_library=enable_asset_library,
+        asset_library=asset_library_config,
+    )
+
+    if strict_brand:
+        console.print("[yellow]Strict brand compliance enabled: external asset fallbacks disabled[/yellow]")
+
     console.print(f"[bold green]🎯 Generating presentation from {input_path}[/bold green]")
     console.print(f"Template: {template}")
     console.print(f"Output: {output}")
@@ -259,7 +324,10 @@ def generate(
             # Step 6: Generate visuals
             task = progress.add_task("🎨 Creating visuals...", total=None)
             visual_generator = VisualGenerator(
-                str(assets_dir), template_parser.palette
+                str(assets_dir),
+                template_parser.palette,
+                template_parser,
+                visual_config,
             )
             visuals = visual_generator.generate_visuals(enhanced_slides)
             visual_summary = visual_generator.get_visual_summary(visuals)
@@ -623,7 +691,12 @@ def regenerate(
             visuals = {}
             if config.include_images or config.include_charts:
                 task = progress.add_task("🎨 Generating visuals for updated slides...", total=None)
-                visual_generator = VisualGenerator(str(assets_dir), template_parser.palette)
+                visual_generator = VisualGenerator(
+                    str(assets_dir),
+                    template_parser.palette,
+                    template_parser,
+                    visual_config,
+                )
                 # Only generate visuals for the updated slides
                 updated_slide_plans = [updated_slides[i] for i in target_indices]
                 target_visuals = visual_generator.generate_visuals(updated_slide_plans)

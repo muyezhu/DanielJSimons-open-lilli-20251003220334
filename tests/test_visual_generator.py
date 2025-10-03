@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from PIL import Image
 
-from open_lilli.models import SlidePlan
+from open_lilli.models import AssetLibraryConfig, SlidePlan, VisualExcellenceConfig
 from open_lilli.visual_generator import VisualGenerator
 
 
@@ -96,17 +96,49 @@ class TestVisualGenerator:
     def test_generate_visuals_with_image_fallback(self):
         """Test generating visuals with image fallback to placeholder."""
         slides = [self.create_image_slide()]
-        
+
         # This will fail to download and create a placeholder
         visuals = self.generator.generate_visuals(slides)
-        
+
         assert 2 in visuals
         assert "image" in visuals[2]
-        
+
         # Check placeholder was created
         image_path = Path(visuals[2]["image"])
         assert image_path.exists()
         assert "placeholder" in image_path.name
+
+    @patch('requests.get')
+    def test_source_image_strict_brand_uses_placeholder(self, mock_get):
+        """Strict brand mode should bypass external image sourcing."""
+        placeholder_path = Path(self.temp_dir) / "brand_placeholder.png"
+        placeholder_path.touch()
+
+        visual_config = VisualExcellenceConfig(
+            enable_native_charts=True,
+            enable_process_flows=True,
+            enable_asset_library=True,
+            asset_library=AssetLibraryConfig(
+                brand_guidelines_strict=True,
+                fallback_to_external=True,
+            ),
+        )
+
+        generator = VisualGenerator(
+            output_dir=self.temp_dir,
+            visual_config=visual_config,
+        )
+
+        with patch.object(
+            generator,
+            "_generate_placeholder_image",
+            return_value=placeholder_path,
+        ) as mock_placeholder:
+            result = generator.source_image("executive summary", 3)
+
+        assert result == placeholder_path
+        mock_placeholder.assert_called_once()
+        mock_get.assert_not_called()
 
     def test_generate_bar_chart(self):
         """Test bar chart generation."""
