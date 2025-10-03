@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from PIL import Image
 
-from open_lilli.models import SlidePlan
+from open_lilli.models import AssetLibraryConfig, SlidePlan, VisualExcellenceConfig
 from open_lilli.visual_generator import VisualGenerator
 
 
@@ -73,40 +73,93 @@ class TestVisualGenerator:
         assert chart_path.exists()
         assert chart_path.suffix == ".png"
 
-    @patch('requests.get')
-    def test_generate_visuals_with_image_success(self, mock_get):
-        """Test generating visuals with successful image download."""
-        # Mock successful image download
-        mock_response = Mock()
-        mock_response.content = b"fake_image_content"
-        mock_response.raise_for_status = Mock()
-        mock_get.return_value = mock_response
+    @patch('open_lilli.corporate_asset_library.CorporateAssetLibrary.find_corporate_image')
+    def test_image_sourcing_corporate_success(self, mock_find_corporate):
+        """Test that a corporate asset is used when found."""
+        # Setup: Corporate library finds an image
+        corporate_image_path = Path(self.temp_dir) / "corporate_image.jpg"
+        corporate_image_path.touch()
+        mock_find_corporate.return_value = corporate_image_path
+
+        # Configure generator to use the asset library
+        vis_config = VisualExcellenceConfig(enable_asset_library=True, asset_library=AssetLibraryConfig())
+        generator = VisualGenerator(output_dir=self.temp_dir, visual_config=vis_config)
         
+        # Test
         slides = [self.create_image_slide()]
-        
-        visuals = self.generator.generate_visuals(slides)
-        
-        assert 2 in visuals
-        assert "image" in visuals[2]
-        
-        # Check file was created
+        visuals = generator.generate_visuals(slides)
+
+        # Verify
+        mock_find_corporate.assert_called_once_with("business growth market")
+        assert visuals[2]["image"] == str(corporate_image_path)
+
+    @patch('open_lilli.corporate_asset_library.CorporateAssetLibrary.find_corporate_image', return_value=None)
+    def test_image_sourcing_strict_mode_fallback(self, mock_find_corporate):
+        """Test that a brand placeholder is created in strict mode when corporate asset fails."""
+        # Setup: Strict mode is on, corporate library finds nothing
+        vis_config = VisualExcellenceConfig(
+            enable_asset_library=True,
+            asset_library=AssetLibraryConfig(brand_guidelines_strict=True)
+        )
+        generator = VisualGenerator(output_dir=self.temp_dir, visual_config=vis_config)
+
+        # Test
+        slides = [self.create_image_slide()]
+        visuals = generator.generate_visuals(slides)
+
+        # Verify
+        mock_find_corporate.assert_called_once()
         image_path = Path(visuals[2]["image"])
         assert image_path.exists()
+        assert "brand_placeholder" in image_path.name
 
-    def test_generate_visuals_with_image_fallback(self):
-        """Test generating visuals with image fallback to placeholder."""
+    @patch('open_lilli.visual_generator.VisualGenerator._source_from_unsplash')
+    @patch('open_lilli.corporate_asset_library.CorporateAssetLibrary.find_corporate_image', return_value=None)
+    def test_image_sourcing_unsplash_fallback_success(self, mock_find_corporate, mock_unsplash):
+        """Test fallback to Unsplash when corporate asset fails and not in strict mode."""
+        # Setup: Unsplash will succeed
+        unsplash_image_path = Path(self.temp_dir) / "unsplash.jpg"
+        unsplash_image_path.touch()
+        mock_unsplash.return_value = unsplash_image_path
+
+        # Configure generator for non-strict mode
+        vis_config = VisualExcellenceConfig(
+            enable_asset_library=True,
+            asset_library=AssetLibraryConfig(brand_guidelines_strict=False)
+        )
+        generator = VisualGenerator(output_dir=self.temp_dir, visual_config=vis_config)
+
+        # Test
         slides = [self.create_image_slide()]
+        visuals = generator.generate_visuals(slides)
+
+        # Verify
+        mock_find_corporate.assert_called_once()
+        mock_unsplash.assert_called_once()
+        assert visuals[2]["image"] == str(unsplash_image_path)
+
+    @patch('open_lilli.visual_generator.VisualGenerator._source_from_unsplash', return_value=None)
+    @patch('open_lilli.corporate_asset_library.CorporateAssetLibrary.find_corporate_image', return_value=None)
+    def test_image_sourcing_full_fallback_to_placeholder(self, mock_find_corporate, mock_unsplash):
+        """Test full fallback to generic placeholder when all sources fail."""
+        # Setup: All sources will fail
+        vis_config = VisualExcellenceConfig(
+            enable_asset_library=True,
+            asset_library=AssetLibraryConfig(brand_guidelines_strict=False)
+        )
+        generator = VisualGenerator(output_dir=self.temp_dir, visual_config=vis_config)
+
+        # Test
+        slides = [self.create_image_slide()]
+        visuals = generator.generate_visuals(slides)
         
-        # This will fail to download and create a placeholder
-        visuals = self.generator.generate_visuals(slides)
-        
-        assert 2 in visuals
-        assert "image" in visuals[2]
-        
-        # Check placeholder was created
+        # Verify
+        mock_find_corporate.assert_called_once()
+        mock_unsplash.assert_called_once()
         image_path = Path(visuals[2]["image"])
         assert image_path.exists()
         assert "placeholder" in image_path.name
+        assert "brand_placeholder" not in image_path.name
 
     def test_generate_bar_chart(self):
         """Test bar chart generation."""
@@ -309,43 +362,27 @@ class TestVisualGenerator:
         assert summary["total_images"] == 0
         assert summary["chart_types"] == {}
 
-    def test_source_image_query_cleaning(self):
-        """Test that image queries are properly cleaned."""
-        # Query with special characters
-        dirty_query = "business & growth! @#$%"
-        
-        image_path = self.generator.source_image(dirty_query, 1)
-        
-        assert image_path is not None
-        # Should create placeholder since Unsplash will likely fail
-        assert "placeholder" in image_path.name
-
-    def test_source_image_empty_query(self):
-        """Test handling of empty image query."""
-        image_path = self.generator.source_image("", 1)
-        
-        assert image_path is not None
-        assert "placeholder" in image_path.name
-
     def test_theme_colors_usage(self):
-        """Test that theme colors are used in visuals."""
-        # Test with custom theme
-        custom_colors = {
-            "primary": "#FF0000",
-            "secondary": "#00FF00", 
-            "background": "#FFFFFF"
+        """Test that theme colors from a template palette are used in visuals."""
+        # Test with a custom theme palette, using the keys the system expects (dk1, acc1, etc.)
+        custom_palette = {
+            "dk1": "#FF0000",    # This should be mapped to the primary color
+            "acc1": "#00FF00",   # This should be mapped to the secondary color
+            "lt1": "#EEEEEE",    # This should be mapped to the background color
         }
-        
+
         custom_generator = VisualGenerator(
             output_dir=self.temp_dir,
-            theme_colors=custom_colors
+            theme_colors=custom_palette
         )
-        
+
+        # The mapping function should set 'primary' from 'dk1'
         assert custom_generator.theme_colors["primary"] == "#FF0000"
-        
-        # Generate a chart and verify it uses the theme
+        assert custom_generator.theme_colors["background"] == "#EEEEEE"
+
+        # Generate a chart and verify it uses the theme (visual inspection would be needed for colors)
         slide = self.create_chart_slide()
         chart_path = custom_generator.generate_chart(slide)
-        
+
         assert chart_path is not None
         assert chart_path.exists()

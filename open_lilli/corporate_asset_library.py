@@ -166,53 +166,30 @@ class CorporateAssetLibrary:
             logger.error(f"Asset download failed: {e}")
             return None
 
-    def get_brand_approved_image(
-        self,
-        query: str,
-        slide_index: int,
-        fallback_allowed: bool = None
-    ) -> Optional[Path]:
+    def find_corporate_image(self, query: str) -> Optional[Path]:
         """
-        Get a brand-approved image for a slide.
-        
+        Finds and downloads a corporate image from the DAM.
+
         Args:
-            query: Image search query
-            slide_index: Slide index for filename
-            fallback_allowed: Whether to allow external fallback (overrides config)
-            
+            query: Image search query.
+
         Returns:
-            Path to image file or None if not found
+            Path to the downloaded image file or None if not found.
         """
         try:
-            # Check if fallback is allowed
-            if fallback_allowed is None:
-                fallback_allowed = self.config.fallback_to_external
-            
-            # Search corporate library first
             assets = self.search_assets(query, asset_type="image", limit=5)
+            if not assets:
+                return None
+
+            # Try to download the first suitable asset
+            for asset in assets:
+                image_path = self.download_asset(asset)
+                if image_path:
+                    return image_path
             
-            if assets:
-                # Try to download first suitable asset
-                for asset in assets:
-                    image_path = self.download_asset(asset)
-                    if image_path:
-                        return image_path
-            
-            # If strict brand mode, don't use external sources
-            if self.config.brand_guidelines_strict:
-                logger.warning(f"No brand-approved image found for '{query}' and strict mode enabled")
-                return self._create_brand_placeholder(query, slide_index)
-            
-            # Use external fallback if allowed
-            if fallback_allowed:
-                logger.info(f"No corporate assets found for '{query}', using external fallback")
-                return self._get_external_fallback_image(query, slide_index)
-            
-            # Create placeholder
-            return self._create_brand_placeholder(query, slide_index)
-            
+            return None
         except Exception as e:
-            logger.error(f"Brand image retrieval failed: {e}")
+            logger.error(f"Corporate image search failed for '{query}': {e}")
             return None
 
     def get_brand_icon(
@@ -341,93 +318,6 @@ class CorporateAssetLibrary:
             for chunk in iter(lambda: f.read(4096), b""):
                 hash_sha256.update(chunk)
         return hash_sha256.hexdigest()
-
-    def _get_external_fallback_image(
-        self,
-        query: str,
-        slide_index: int
-    ) -> Optional[Path]:
-        """Get external image as fallback when corporate assets not available."""
-        try:
-            # This would integrate with the existing visual generator
-            # For now, return None to indicate external fallback needed
-            logger.debug(f"External fallback requested for: {query}")
-            return None
-            
-        except Exception as e:
-            logger.error(f"External fallback failed: {e}")
-            return None
-
-    def _create_brand_placeholder(self, query: str, slide_index: int) -> Path:
-        """Create a brand-compliant placeholder image."""
-        try:
-            from PIL import Image, ImageDraw, ImageFont
-            
-            # Use corporate colors if available
-            primary_color = "#1F497D"  # Default corporate blue
-            background_color = "#FFFFFF"
-            text_color = "#404040"
-            
-            # Create placeholder image
-            width, height = 1200, 675  # 16:9 aspect ratio
-            img = Image.new('RGB', (width, height), color=background_color)
-            draw = ImageDraw.Draw(img)
-            
-            # Draw border with corporate color
-            border_width = 8
-            draw.rectangle(
-                [0, 0, width-1, height-1], 
-                outline=primary_color, 
-                width=border_width
-            )
-            
-            # Add text
-            try:
-                font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 48)
-                small_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24)
-            except:
-                font = ImageFont.load_default()
-                small_font = ImageFont.load_default()
-            
-            # Main text
-            main_text = "Corporate Asset Placeholder"
-            bbox = draw.textbbox((0, 0), main_text, font=font)
-            text_width = bbox[2] - bbox[0]
-            text_x = (width - text_width) // 2
-            text_y = height // 2 - 60
-            
-            draw.text((text_x, text_y), main_text, fill=primary_color, font=font)
-            
-            # Query text
-            query_text = f"Query: {query}"
-            bbox = draw.textbbox((0, 0), query_text, font=small_font)
-            query_width = bbox[2] - bbox[0]
-            query_x = (width - query_width) // 2
-            query_y = text_y + 80
-            
-            draw.text((query_x, query_y), query_text, fill=text_color, font=small_font)
-            
-            # Brand compliance notice
-            notice_text = "Brand-compliant placeholder • Contact marketing for approved assets"
-            bbox = draw.textbbox((0, 0), notice_text, font=small_font)
-            notice_width = bbox[2] - bbox[0]
-            notice_x = (width - notice_width) // 2
-            notice_y = height - 60
-            
-            draw.text((notice_x, notice_y), notice_text, fill=text_color, font=small_font)
-            
-            # Save placeholder
-            filename = f"brand_placeholder_slide_{slide_index}_{self._sanitize_filename(query)}.png"
-            output_path = self.cache_dir / filename
-            
-            img.save(output_path, 'PNG', quality=95)
-            
-            logger.info(f"Created brand placeholder: {output_path}")
-            return output_path
-            
-        except Exception as e:
-            logger.error(f"Failed to create brand placeholder: {e}")
-            return None
 
     def _sanitize_filename(self, filename: str) -> str:
         """Sanitize filename for safe file system usage."""

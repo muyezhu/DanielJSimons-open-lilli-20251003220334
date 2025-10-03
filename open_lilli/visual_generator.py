@@ -147,14 +147,7 @@ class VisualGenerator:
             # Source image if image query is present
             if slide.image_query:
                 try:
-                    # Try corporate asset library first if enabled
-                    if self.corporate_asset_library:
-                        image_path = self.corporate_asset_library.get_brand_approved_image(
-                            slide.image_query, slide.index
-                        )
-                    else:
-                        image_path = self.source_image(slide.image_query, slide.index)
-                    
+                    image_path = self._get_image_for_slide(slide)
                     if image_path:
                         slide_visuals["image"] = str(image_path)
                         logger.info(f"Sourced image for slide {slide.index}: {image_path}")
@@ -420,36 +413,33 @@ class VisualGenerator:
         
         return self.native_chart_builder.convert_legacy_chart_data(legacy_chart_data)
 
-    def source_image(self, query: str, slide_index: int) -> Optional[Path]:
-        """
-        Source an image based on query.
-        
-        Args:
-            query: Search query for the image
-            slide_index: Slide index for filename
-            
-        Returns:
-            Path to downloaded/generated image or None if failed
-        """
-        try:
-            # Check if we're in strict brand mode
-            if (self.corporate_asset_library and 
-                self.visual_config.asset_library and
-                self.visual_config.asset_library.brand_guidelines_strict):
-                logger.info(f"Strict brand mode: skipping external sources for '{query}'")
-                return self._generate_placeholder_image(query, slide_index)
-            
-            # Try to source from Unsplash (free stock photos)
-            image_path = self._source_from_unsplash(query, slide_index)
+    def _get_image_for_slide(self, slide: SlidePlan) -> Optional[Path]:
+        """Orchestrates image retrieval for a slide, handling corporate assets and fallbacks."""
+        query = slide.image_query
+        slide_index = slide.index
+
+        # 1. Try corporate asset library first
+        if self.corporate_asset_library:
+            image_path = self.corporate_asset_library.find_corporate_image(query)
             if image_path:
+                logger.info(f"Found corporate image for '{query}': {image_path}")
                 return image_path
             
-            # Fallback to generating a placeholder
-            return self._generate_placeholder_image(query, slide_index)
-            
-        except Exception as e:
-            logger.error(f"Image sourcing failed for query '{query}': {e}")
-            return self._generate_placeholder_image(query, slide_index)
+            # If not found, check for strict mode
+            if (self.visual_config.asset_library and
+                self.visual_config.asset_library.brand_guidelines_strict):
+                logger.warning(f"No brand-approved image for '{query}', creating placeholder due to strict mode.")
+                return self._generate_brand_placeholder_image(query, slide_index)
+
+        # 2. Fallback to external source (Unsplash) if not in strict mode
+        logger.info(f"No corporate asset found for '{query}', falling back to external source.")
+        image_path = self._source_from_unsplash(query, slide_index)
+        if image_path:
+            return image_path
+
+        # 3. Final fallback: generate a generic placeholder
+        logger.warning(f"External image sourcing failed for '{query}', generating placeholder.")
+        return self._generate_placeholder_image(query, slide_index)
 
     def _source_from_unsplash(self, query: str, slide_index: int) -> Optional[Path]:
         """Source image from Unsplash."""
@@ -482,73 +472,82 @@ class VisualGenerator:
             return None
 
     def _generate_placeholder_image(self, query: str, slide_index: int) -> Path:
-        """Generate a placeholder image with text."""
-        # Create a professional-looking placeholder
+        """Generate a generic placeholder image with text."""
+        return self._create_placeholder(
+            query=query,
+            slide_index=slide_index,
+            main_text=query.title() if query else "Image Placeholder",
+            subtitle_text=f"Slide {slide_index + 1} Visual",
+            filename_prefix="placeholder"
+        )
+
+    def _generate_brand_placeholder_image(self, query: str, slide_index: int) -> Path:
+        """Create a brand-compliant placeholder image."""
+        return self._create_placeholder(
+            query=query,
+            slide_index=slide_index,
+            main_text="Corporate Asset Placeholder",
+            subtitle_text=f"Query: '{query}'",
+            filename_prefix="brand_placeholder",
+            notice_text="Brand-compliant placeholder • Contact marketing for approved assets"
+        )
+
+    def _create_placeholder(
+        self,
+        query: str,
+        slide_index: int,
+        main_text: str,
+        subtitle_text: str,
+        filename_prefix: str,
+        notice_text: Optional[str] = None
+    ) -> Path:
+        """Generic method to create a placeholder image."""
         width, height = 1600, 900
-        img = Image.new('RGB', (width, height), color=self.theme_colors["background"])
+        background_color = self.theme_colors.get("background", "#FFFFFF")
+        primary_color = self.theme_colors.get("primary", "#1F497D")
+        text_color = self.theme_colors.get("neutral", "#404040")
+
+        img = Image.new('RGB', (width, height), color=background_color)
         draw = ImageDraw.Draw(img)
-        
+
         # Draw border
-        border_color = self.theme_colors["primary"]
-        border_width = 8
-        draw.rectangle([0, 0, width-1, height-1], outline=border_color, width=border_width)
-        
-        # Add text
+        draw.rectangle([0, 0, width - 1, height - 1], outline=primary_color, width=8)
+
+        # Load fonts
         try:
-            # Try to use a decent font
-            font_size = 72
-            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", font_size)
-        except:
-            try:
-                font = ImageFont.load_default()
-                font_size = 36
-            except:
-                font = None
-                font_size = 24
-        
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 72)
+            subtitle_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 48)
+            notice_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24)
+        except IOError:
+            font = ImageFont.load_default()
+            subtitle_font = ImageFont.load_default()
+            notice_font = ImageFont.load_default()
+
         # Main text
-        main_text = query.title() if query else "Image Placeholder"
-        if font:
-            bbox = draw.textbbox((0, 0), main_text, font=font)
-            text_width = bbox[2] - bbox[0]
-            text_height = bbox[3] - bbox[1]
-        else:
-            text_width = len(main_text) * font_size * 0.6
-            text_height = font_size
-        
-        x = (width - text_width) // 2
-        y = (height - text_height) // 2 - 50
-        
-        draw.text((x, y), main_text, fill=self.theme_colors["primary"], font=font)
-        
-        # Subtitle
-        subtitle = f"Slide {slide_index + 1} Visual"
-        if font:
-            try:
-                subtitle_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 48)
-            except:
-                subtitle_font = font
-        else:
-            subtitle_font = font
-        
-        if subtitle_font:
-            bbox = draw.textbbox((0, 0), subtitle, font=subtitle_font)
-            sub_width = bbox[2] - bbox[0]
-        else:
-            sub_width = len(subtitle) * 24 * 0.6
-        
-        sub_x = (width - sub_width) // 2
-        sub_y = y + text_height + 30
-        
-        draw.text((sub_x, sub_y), subtitle, fill=self.theme_colors["neutral"], font=subtitle_font)
-        
-        # Save placeholder
-        clean_query = re.sub(r'[^\w\s]', '', query).replace(' ', '_') if query else "placeholder"
-        filename = f"placeholder_slide_{slide_index}_{clean_query}.png"
+        main_bbox = draw.textbbox((0, 0), main_text, font=font)
+        main_x = (width - (main_bbox[2] - main_bbox[0])) // 2
+        main_y = (height - (main_bbox[3] - main_bbox[1])) // 2 - 60
+        draw.text((main_x, main_y), main_text, fill=primary_color, font=font)
+
+        # Subtitle text
+        subtitle_bbox = draw.textbbox((0, 0), subtitle_text, font=subtitle_font)
+        sub_x = (width - (subtitle_bbox[2] - subtitle_bbox[0])) // 2
+        sub_y = main_y + (main_bbox[3] - main_bbox[1]) + 30
+        draw.text((sub_x, sub_y), subtitle_text, fill=text_color, font=subtitle_font)
+
+        # Optional notice text (for branded placeholders)
+        if notice_text:
+            notice_bbox = draw.textbbox((0, 0), notice_text, font=notice_font)
+            notice_x = (width - (notice_bbox[2] - notice_bbox[0])) // 2
+            notice_y = height - 60
+            draw.text((notice_x, notice_y), notice_text, fill=text_color, font=notice_font)
+
+        # Sanitize filename and save
+        clean_query = re.sub(r'[^\w\s-]', '', query).replace(' ', '_') if query else "asset"
+        filename = f"{filename_prefix}_slide_{slide_index}_{clean_query}.png"
         output_path = self.output_dir / filename
         
         img.save(output_path, 'PNG', quality=95)
-        
         logger.info(f"Generated placeholder image: {output_path}")
         return output_path
 
