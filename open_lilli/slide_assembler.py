@@ -3,7 +3,7 @@
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Union, Any
 
 from pptx import Presentation
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
@@ -14,6 +14,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from .models import Outline, SlidePlan, StyleValidationConfig, FontInfo, BulletInfo, FontAdjustment, NativeChartData
 from .template_parser import TemplateParser
 from .exceptions import StyleError, ValidationConfigError
+from .accessibility_checker import AccessibilityChecker, WCAGLevel
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,9 @@ class SlideAssembler:
     def __init__(
         self, 
         template_parser: TemplateParser,
-        validation_config: Optional[StyleValidationConfig] = None
+        validation_config: Optional[StyleValidationConfig] = None,
+        enable_accessibility: bool = True,
+        wcag_level: WCAGLevel = WCAGLevel.AA
     ):
         """
         Initialize the slide assembler.
@@ -33,14 +36,19 @@ class SlideAssembler:
         Args:
             template_parser: TemplateParser instance for template access
             validation_config: Style validation configuration
+            enable_accessibility: Whether to enable accessibility features
+            wcag_level: WCAG compliance level to target
         """
         self.template_parser = template_parser
         self.max_title_length = 60
         self.max_bullet_length = 120
         self.validation_config = validation_config or StyleValidationConfig()
+        self.enable_accessibility = enable_accessibility
+        self.accessibility_checker = AccessibilityChecker(wcag_level) if enable_accessibility else None
         
         logger.info("SlideAssembler initialized")
         logger.debug(f"Style validation: {self.validation_config.enabled}, mode: {self.validation_config.mode}")
+        logger.debug(f"Accessibility: {self.enable_accessibility}, WCAG level: {wcag_level.value if enable_accessibility else 'N/A'}")
 
     def assemble(
         self,
@@ -94,6 +102,10 @@ class SlideAssembler:
         
         # Save presentation
         prs.save(str(output_path))
+        
+        # Check and report accessibility if enabled
+        if self.enable_accessibility and self.accessibility_checker:
+            self._check_and_improve_accessibility(output_path)
         
         logger.info(f"Successfully assembled presentation: {output_path}")
         return output_path
@@ -485,7 +497,7 @@ class SlideAssembler:
             logger.error(f"Failed to add chart image '{chart_path}': {e}")
 
     def _add_image(self, slide, image_path: str) -> None:
-        """Add image to slide."""
+        """Add image to slide with accessibility support."""
         try:
             image_path = Path(image_path)
             if not image_path.exists():
@@ -499,9 +511,11 @@ class SlideAssembler:
                     picture_placeholder = placeholder
                     break
             
+            # Add the image
+            picture_shape = None
             if picture_placeholder:
                 # Use placeholder
-                picture_placeholder.insert_picture(str(image_path))
+                picture_shape = picture_placeholder.insert_picture(str(image_path))
                 logger.debug(f"Inserted image into picture placeholder: {image_path}")
             else:
                 # Add as free-floating image
@@ -513,11 +527,44 @@ class SlideAssembler:
                 left = slide_width - img_width - Inches(0.5)
                 top = Inches(1)
                 
-                slide.shapes.add_picture(str(image_path), left, top, img_width, img_height)
+                picture_shape = slide.shapes.add_picture(str(image_path), left, top, img_width, img_height)
                 logger.debug(f"Added image as floating image: {image_path}")
+            
+            # Add alt-text if accessibility is enabled
+            if self.enable_accessibility and self.accessibility_checker and picture_shape:
+                # Get slide context
+                slide_context = None
+                if hasattr(slide.shapes, 'title') and slide.shapes.title:
+                    slide_context = slide.shapes.title.text
+                
+                # Generate alt-text
+                alt_text = self.accessibility_checker.generate_alt_text(
+                    image_path=image_path,
+                    context=slide_context
+                )
+                
+                # Set alt-text on the image
+                self._set_shape_alt_text(picture_shape, alt_text)
+                logger.debug(f"Added alt-text to image: {alt_text[:50]}...")
                 
         except Exception as e:
             logger.error(f"Failed to add image '{image_path}': {e}")
+    
+    def _set_shape_alt_text(self, shape, alt_text: str) -> None:
+        """Set alt-text for a shape."""
+        try:
+            if hasattr(shape, '_element'):
+                # Access the underlying XML element
+                import xml.etree.ElementTree as ET
+                
+                # Find or create cNvPr element
+                cNvPr = shape._element.find('.//p:cNvPr', 
+                                           {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main'})
+                if cNvPr is not None:
+                    cNvPr.set('descr', alt_text)
+                    logger.debug(f"Set alt-text on shape")
+        except Exception as e:
+            logger.error(f"Failed to set alt-text: {e}")
 
     def _add_native_chart(self, slide, chart_data) -> None:
         """Add native PowerPoint chart to slide."""
@@ -1303,3 +1350,57 @@ class SlideAssembler:
         
         except Exception as e:
             logger.debug(f"Error adjusting text frame font: {e}")
+    
+    def _check_and_improve_accessibility(self, pptx_path: Path) -> None:
+        """
+        Check and report accessibility issues in the presentation.
+        
+        Args:
+            pptx_path: Path to the PowerPoint file
+        """
+        try:
+            logger.info("Checking presentation accessibility...")
+            
+            # Perform accessibility check
+            result = self.accessibility_checker.check_presentation(pptx_path)
+            
+            # Log results
+            if result.status == "pass":
+                logger.info("✓ Presentation passes all accessibility checks")
+            else:
+                logger.warning(f"Accessibility issues found:")
+                
+                # Report missing alt-text
+                if result.metrics.get("images_without_alt_text", 0) > 0:
+                    logger.warning(f"  - {result.metrics['images_without_alt_text']} images missing alt-text")
+                
+                # Report contrast violations
+                if result.metrics.get("contrast_violations", 0) > 0:
+                    logger.warning(f"  - {result.metrics['contrast_violations']} text elements with insufficient contrast")
+                
+                # Report reading order issues
+                if result.metrics.get("reading_order_issues", 0) > 0:
+                    logger.warning(f"  - {result.metrics['reading_order_issues']} slides with potential reading order issues")
+                
+                # Log recommendations
+                if result.recommendations:
+                    logger.info("Accessibility recommendations:")
+                    for rec in result.recommendations[:3]:
+                        logger.info(f"  - {rec}")
+            
+            # Store accessibility report in metrics
+            self._last_accessibility_report = result
+            
+        except Exception as e:
+            logger.error(f"Failed to check accessibility: {e}")
+    
+    def get_accessibility_report(self) -> Optional[Dict[str, Any]]:
+        """
+        Get the last accessibility report.
+        
+        Returns:
+            Dictionary with accessibility findings or None
+        """
+        if hasattr(self, '_last_accessibility_report'):
+            return self._last_accessibility_report.model_dump()
+        return None
